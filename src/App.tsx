@@ -18,9 +18,13 @@ import {
   LayoutGrid,
   Filter,
   X,
+  ChevronLeft,
+  ChevronRight,
+  Save,
 } from 'lucide-react';
 import {
   EvidenceFile,
+  NQAS_RECORDS_2026,
   NqasMisalRecord,
   NqasReferencePoint,
 } from './data/nqasData';
@@ -33,8 +37,11 @@ import {
 } from './utils/nqasLogic';
 import {
   deleteEvidenceFileDirectlyFromDrive,
+  loadSavedFilesByPoint,
+  loadSavedPointNotes,
   loadSavedRecordsMeta,
   purgeAllLocalBrowserStorage,
+  syncPointNoteDirectlyToDrive,
   syncRecordMetaDirectlyToDrive,
   syncStateDirectlyFromDrive,
   uploadEvidenceFileDirectlyToDrive,
@@ -48,15 +55,55 @@ import { NqasAnalyticsSection } from './components/NqasAnalyticsSection';
 type ActiveTab = 'checklist' | 'pending' | 'misal-cover' | 'original-pdf';
 type DeviceViewMode = 'auto' | 'pc-table' | 'mobile-cards';
 
+const NAV_STORAGE_KEY = 'nqas_2026_active_cascade_nav_v1';
+
+interface SavedCascadeNav {
+  selectedArea: string;
+  selectedRecordNo: string;
+  selectedSubPointId: string;
+}
+
+function loadInitialCascadeNav(): SavedCascadeNav {
+  const firstRecord = NQAS_RECORDS_2026[0];
+  const firstPoint = firstRecord.points[0];
+  const fallback: SavedCascadeNav = {
+    selectedArea: firstRecord.areaCode,
+    selectedRecordNo: firstRecord.recordNo,
+    selectedSubPointId: firstPoint.id,
+  };
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const raw = window.localStorage.getItem(NAV_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<SavedCascadeNav>;
+    return {
+      selectedArea: parsed.selectedArea || fallback.selectedArea,
+      selectedRecordNo: parsed.selectedRecordNo || fallback.selectedRecordNo,
+      selectedSubPointId: parsed.selectedSubPointId || fallback.selectedSubPointId,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const [records, setRecords] = useState<NqasMisalRecord[]>(() => loadSavedRecordsMeta());
-  const [filesByPoint, setFilesByPoint] = useState<Record<string, EvidenceFile[]>>({});
-  const [isLoadingDb, setIsLoadingDb] = useState(true);
+  const [filesByPoint, setFilesByPoint] = useState<Record<string, EvidenceFile[]>>(() =>
+    loadSavedFilesByPoint()
+  );
+  const [pointNotes, setPointNotes] = useState<Record<string, string>>(() =>
+    loadSavedPointNotes()
+  );
+  const [isLoadingDb, setIsLoadingDb] = useState(false);
 
-  // Navigation & filter state
+  // 3-Level Hierarchical Cascade State: Area (A-H) -> Point (ME Record) -> Sub-Point & RR
+  const initialNav = useMemo(() => loadInitialCascadeNav(), []);
   const [activeTab, setActiveTab] = useState<ActiveTab>('checklist');
-  const [selectedArea, setSelectedArea] = useState<string>('ALL');
-  const [selectedRecordNo, setSelectedRecordNo] = useState<string>('ALL');
+  const [selectedArea, setSelectedArea] = useState<string>(initialNav.selectedArea);
+  const [selectedRecordNo, setSelectedRecordNo] = useState<string>(initialNav.selectedRecordNo);
+  const [selectedSubPointId, setSelectedSubPointId] = useState<string>(
+    initialNav.selectedSubPointId
+  );
   const [statusFilter, setStatusFilter] = useState<PointStatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [deviceViewMode, setDeviceViewMode] = useState<DeviceViewMode>('auto');
@@ -75,6 +122,23 @@ export default function App() {
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(
+          NAV_STORAGE_KEY,
+          JSON.stringify({
+            selectedArea,
+            selectedRecordNo,
+            selectedSubPointId,
+          })
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedArea, selectedRecordNo, selectedSubPointId]);
+
+  useEffect(() => {
     let mounted = true;
     purgeAllLocalBrowserStorage();
     syncStateDirectlyFromDrive()
@@ -82,6 +146,7 @@ export default function App() {
         if (mounted) {
           setFilesByPoint(synced.filesByPoint);
           setRecords(synced.records);
+          setPointNotes(synced.pointNotes);
           setIsLoadingDb(false);
         }
       })
@@ -94,47 +159,152 @@ export default function App() {
   }, []);
 
   const stats = useMemo(
-    () => computeNqasStats(records, filesByPoint),
-    [records, filesByPoint]
+    () => computeNqasStats(records, filesByPoint, pointNotes),
+    [records, filesByPoint, pointNotes]
   );
 
   const allPoints = useMemo(() => records.flatMap((r) => r.points), [records]);
 
-  const effectiveStatusFilter: PointStatusFilter =
-    activeTab === 'pending' ? 'pending' : statusFilter;
-
-  const filteredPoints = useMemo(
-    () =>
-      filterNqasPoints({
-        points: allPoints,
-        areaCode: selectedArea,
-        recordNo: selectedRecordNo,
-        status: effectiveStatusFilter,
-        searchQuery,
-        filesByPoint,
-      }),
-    [
-      allPoints,
-      selectedArea,
-      selectedRecordNo,
-      effectiveStatusFilter,
-      searchQuery,
-      filesByPoint,
-    ]
-  );
-
-  const visibleSidebarRecords = useMemo(() => {
+  // Step 1 -> Step 2: Records belonging to the selected Area
+  const areaRecords = useMemo(() => {
     if (selectedArea === 'ALL') return records;
     return records.filter((r) => r.areaCode === selectedArea);
   }, [records, selectedArea]);
 
+  // Active Point (ME Record)
   const activeCoverRecord = useMemo(() => {
     if (selectedRecordNo !== 'ALL') {
       const found = records.find((r) => r.recordNo === selectedRecordNo);
       if (found) return found;
     }
-    return records[0];
-  }, [records, selectedRecordNo]);
+    return areaRecords[0] || records[0];
+  }, [records, areaRecords, selectedRecordNo]);
+
+  // Step 2 -> Step 3: Sub-points & RR numbers belonging to the selected Point (ME Record)
+  const subPointsForSelectedRecord = useMemo(() => {
+    if (selectedRecordNo === 'ALL') {
+      if (selectedArea === 'ALL') return allPoints;
+      return allPoints.filter((p) => p.areaCode === selectedArea);
+    }
+    return activeCoverRecord.points;
+  }, [allPoints, selectedArea, selectedRecordNo, activeCoverRecord]);
+
+  // Cascade handlers so changing Area -> updates Point -> updates Sub-Point & RR automatically
+  const handleSelectAreaCascade = (newAreaCode: string) => {
+    setSelectedArea(newAreaCode);
+    const matchingRecords =
+      newAreaCode === 'ALL'
+        ? records
+        : records.filter((r) => r.areaCode === newAreaCode);
+    const firstRec = matchingRecords[0] || records[0];
+    setSelectedRecordNo(firstRec.recordNo);
+    const firstPt = firstRec.points[0];
+    setSelectedSubPointId(firstPt ? firstPt.id : 'ALL');
+  };
+
+  const handleSelectRecordCascade = (newRecordNo: string) => {
+    if (newRecordNo === 'ALL') {
+      setSelectedRecordNo('ALL');
+      setSelectedSubPointId('ALL');
+      return;
+    }
+    const foundRec = records.find((r) => r.recordNo === newRecordNo);
+    if (foundRec) {
+      if (selectedArea !== 'ALL' && foundRec.areaCode !== selectedArea) {
+        setSelectedArea(foundRec.areaCode);
+      }
+      setSelectedRecordNo(foundRec.recordNo);
+      const firstPt = foundRec.points[0];
+      setSelectedSubPointId(firstPt ? firstPt.id : 'ALL');
+    }
+  };
+
+  const handleSelectSubPointCascade = (newSubPointId: string) => {
+    setSelectedSubPointId(newSubPointId);
+    if (newSubPointId !== 'ALL') {
+      const pt = allPoints.find((p) => p.id === newSubPointId);
+      if (pt) {
+        if (selectedRecordNo !== pt.recordNo) {
+          setSelectedRecordNo(pt.recordNo);
+        }
+        if (selectedArea !== 'ALL' && selectedArea !== pt.areaCode) {
+          setSelectedArea(pt.areaCode);
+        }
+      }
+    }
+  };
+
+  // Prev / Next Sub-Point navigation across the current Point or entire Area
+  const currentSubPointIndex = useMemo(() => {
+    return subPointsForSelectedRecord.findIndex((p) => p.id === selectedSubPointId);
+  }, [subPointsForSelectedRecord, selectedSubPointId]);
+
+  const handleStepSubPoint = (direction: -1 | 1) => {
+    if (subPointsForSelectedRecord.length === 0) return;
+    if (currentSubPointIndex === -1) {
+      handleSelectSubPointCascade(subPointsForSelectedRecord[0].id);
+      return;
+    }
+    const nextIdx = currentSubPointIndex + direction;
+    if (nextIdx >= 0 && nextIdx < subPointsForSelectedRecord.length) {
+      handleSelectSubPointCascade(subPointsForSelectedRecord[nextIdx].id);
+    } else {
+      // Move to previous/next Record in the Area if at boundary
+      const recIdx = areaRecords.findIndex((r) => r.recordNo === activeCoverRecord.recordNo);
+      const nextRecIdx = recIdx + direction;
+      if (nextRecIdx >= 0 && nextRecIdx < areaRecords.length) {
+        const targetRec = areaRecords[nextRecIdx];
+        setSelectedRecordNo(targetRec.recordNo);
+        const targetPt =
+          direction === 1
+            ? targetRec.points[0]
+            : targetRec.points[targetRec.points.length - 1];
+        if (targetPt) {
+          setSelectedSubPointId(targetPt.id);
+        }
+      }
+    }
+  };
+
+  const effectiveStatusFilter: PointStatusFilter =
+    activeTab === 'pending' ? 'pending' : statusFilter;
+
+  const isGlobalSearchActive = searchQuery.trim().length > 0;
+
+  const filteredPoints = useMemo(() => {
+    if (isGlobalSearchActive) {
+      return filterNqasPoints({
+        points: allPoints,
+        areaCode: 'ALL',
+        recordNo: 'ALL',
+        subPointId: 'ALL',
+        status: effectiveStatusFilter,
+        searchQuery,
+        filesByPoint,
+        pointNotes,
+      });
+    }
+    return filterNqasPoints({
+      points: allPoints,
+      areaCode: selectedArea,
+      recordNo: selectedRecordNo,
+      subPointId: selectedSubPointId,
+      status: effectiveStatusFilter,
+      searchQuery,
+      filesByPoint,
+      pointNotes,
+    });
+  }, [
+    allPoints,
+    isGlobalSearchActive,
+    selectedArea,
+    selectedRecordNo,
+    selectedSubPointId,
+    effectiveStatusFilter,
+    searchQuery,
+    filesByPoint,
+    pointNotes,
+  ]);
 
   const handleUpdateRecordMeta = (
     recordNo: string,
@@ -146,6 +316,28 @@ export default function App() {
       prev.map((r) => (r.recordNo === recordNo ? { ...r, ...updates } : r))
     );
     void syncRecordMetaDirectlyToDrive(recordNo, updates);
+    setBannerNotice(`✓ ${recordNo} मिसल कव्हर माहिती सेव्ह केली (Synced to Drive).`);
+  };
+
+  const handleUpdatePointNote = (point: NqasReferencePoint, noteText: string) => {
+    setPointNotes((prev) => {
+      const next = { ...prev };
+      if (noteText.trim()) {
+        next[point.id] = noteText;
+      } else {
+        delete next[point.id];
+      }
+      return next;
+    });
+    void syncPointNoteDirectlyToDrive(point.id, noteText);
+  };
+
+  const handleSavePointNoteExplicit = (point: NqasReferencePoint) => {
+    const currentText = pointNotes[point.id] || '';
+    void syncPointNoteDirectlyToDrive(point.id, currentText, true);
+    setBannerNotice(
+      `✓ ${point.recordNo} · ${point.rrNo} (Sr.${point.srNo}) ची माहिती / डेटा एन्ट्री सेव्ह केली!`
+    );
   };
 
   const handleUploadFilesForPoint = async (
@@ -153,7 +345,9 @@ export default function App() {
     fileList: FileList
   ) => {
     const newFiles: EvidenceFile[] = [];
-    setBannerNotice(`Uploading and syncing ${fileList.length} file(s) for ${point.recordNo} · ${point.rrNo}...`);
+    setBannerNotice(
+      `Uploading and syncing ${fileList.length} file(s) for ${point.recordNo} · ${point.rrNo}...`
+    );
 
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
@@ -192,7 +386,7 @@ export default function App() {
         [point.id]: [...(prev[point.id] || []), ...newFiles],
       }));
       setBannerNotice(
-        `✓ Uploaded and synced ${newFiles.length} evidence file(s) for ${point.recordNo} · ${point.rrNo} (वर्ष 2026).`
+        `✓ ${point.recordNo} · ${point.rrNo} साठी ${newFiles.length} फाईल अपलोड व सेव्ह झाली (वर्ष 2026).`
       );
     }
   };
@@ -202,7 +396,9 @@ export default function App() {
     type: 'pdf' | 'photo'
   ) => {
     const isPdf = type === 'pdf';
-    setBannerNotice(`Syncing 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo})...`);
+    setBannerNotice(
+      `Syncing 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo})...`
+    );
     const dataUrl = isPdf
       ? await createSampleEvidencePdf(point, '2026')
       : createSampleEvidencePhoto(point, '2026');
@@ -226,7 +422,7 @@ export default function App() {
       [point.id]: [...(prev[point.id] || []), syncedEvidence],
     }));
     setBannerNotice(
-      `✓ Added and synced 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo}).`
+      `✓ ${point.recordNo} (${point.rrNo}) साठी 2026 ${isPdf ? 'PDF' : 'Photo'} पुरावा सेव्ह झाला.`
     );
   };
 
@@ -244,7 +440,7 @@ export default function App() {
     });
     setDeletingFileId(null);
     await deleteEvidenceFileDirectlyFromDrive(fileId, pointId);
-    setBannerNotice('Evidence file removed.');
+    setBannerNotice('फाईल काढून टाकली (Evidence file removed).');
   };
 
   const openCombinedForPoint = (point: NqasReferencePoint) => {
@@ -256,7 +452,6 @@ export default function App() {
     setCombinedModalTarget({ record, onlyPointId: pointId });
   };
 
-  // Visibility classes for PC Table vs Mobile Cards based on user toggle or responsive breakpoint
   const tableContainerClass =
     deviceViewMode === 'pc-table'
       ? 'block'
@@ -271,26 +466,29 @@ export default function App() {
       ? 'hidden'
       : 'block md:hidden no-print';
 
+  const activeRecordProgress = useMemo(
+    () => getRecordProgress(activeCoverRecord, filesByPoint, pointNotes),
+    [activeCoverRecord, filesByPoint, pointNotes]
+  );
+
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 pb-16 md:pb-0">
-      {/* Top Bar Contract: Single row, 3 zones separated by gap-4 md:gap-8 */}
-      <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-3 md:gap-8 px-3 md:px-6 py-3 bg-white border-b border-slate-200">
-        {/* Zone 1: Single text element wordmark */}
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-950 font-bold text-base pb-20 md:pb-0">
+      {/* Top Bar: Large Bold Typography */}
+      <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-3 md:gap-8 px-3 md:px-6 py-3.5 bg-white border-b-2 border-slate-300 shadow-xs">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('checklist');
           }}
-          className="text-xs sm:text-sm md:text-base font-bold tracking-tight text-slate-900 min-w-0 truncate sm:whitespace-nowrap sm:shrink-0"
+          className="text-base sm:text-lg md:text-xl font-extrabold tracking-tight text-slate-950 min-w-0 truncate sm:whitespace-nowrap sm:shrink-0"
         >
           NQAS 2026 · प्राथमिक आरोग्य केंद्र भादा
         </a>
 
-        {/* Zone 2: 5 clean single-line text navigation links (Desktop/Tablet) */}
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600"
+          className="hidden lg:flex items-center gap-6 text-base font-extrabold text-slate-700"
         >
           <button
             type="button"
@@ -300,8 +498,8 @@ export default function App() {
             }}
             className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'checklist'
-                ? 'text-blue-700 font-bold underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
+                ? 'text-blue-800 font-extrabold underline decoration-3 underline-offset-8'
+                : 'hover:text-slate-950'
             }`}
           >
             सर्व मुद्दे ({stats.totalPoints})
@@ -314,8 +512,8 @@ export default function App() {
             }}
             className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'pending'
-                ? 'text-blue-700 font-bold underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
+                ? 'text-blue-800 font-extrabold underline decoration-3 underline-offset-8'
+                : 'hover:text-slate-950'
             }`}
           >
             राहिलेले मुद्दे ({stats.pendingPoints})
@@ -325,8 +523,8 @@ export default function App() {
             onClick={() => setActiveTab('misal-cover')}
             className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'misal-cover'
-                ? 'text-blue-700 font-bold underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
+                ? 'text-blue-800 font-extrabold underline decoration-3 underline-offset-8'
+                : 'hover:text-slate-950'
             }`}
           >
             मिसल कव्हर 2026
@@ -336,31 +534,30 @@ export default function App() {
             onClick={() => setActiveTab('original-pdf')}
             className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'original-pdf'
-                ? 'text-blue-700 font-bold underline decoration-2 underline-offset-8'
-                : 'hover:text-slate-900'
+                ? 'text-blue-800 font-extrabold underline decoration-3 underline-offset-8'
+                : 'hover:text-slate-950'
             }`}
           >
             मूळ PDF फाईल
           </button>
         </nav>
 
-        {/* Zone 3: Primary actions (Print & Combined PDF) */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => window.print()}
             aria-label="Print current view"
-            className="inline-flex items-center gap-1.5 px-2.5 md:px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 md:px-4 py-2 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Printer className="w-4 h-4" />
+            <Printer className="w-4 h-4 md:w-5 md:h-5" />
             <span className="hidden sm:inline">Print (प्रिंट)</span>
           </button>
           <button
             type="button"
             onClick={() => openCombinedForRecord(activeCoverRecord)}
-            className="inline-flex items-center gap-1.5 px-3 md:px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 md:px-4 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Layers className="w-4 h-4" />
+            <Layers className="w-4 h-4 md:w-5 md:h-5" />
             <span className="hidden sm:inline">Combined PDF (एकत्रित PDF)</span>
             <span className="sm:hidden">एकत्रित PDF</span>
           </button>
@@ -369,28 +566,27 @@ export default function App() {
 
       {/* Main Workspace Layout: Desktop Left Sidebar + Right Content Viewport */}
       <div className="flex-1 flex flex-col lg:flex-row">
-        {/* Desktop Persistent Left Sidebar (Hidden on Mobile unless opened in Drawer so it doesn't push mobile content down) */}
-        <aside className="no-print hidden lg:flex lg:w-72 shrink-0 bg-white border-r border-slate-200 flex-col">
-          {/* Facility & 2026 Progress Summary Block */}
-          <div className="p-4 border-b border-slate-200 space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-600">
+        {/* Desktop Persistent Left Sidebar */}
+        <aside className="no-print hidden lg:flex lg:w-80 shrink-0 bg-white border-r-2 border-slate-200 flex-col">
+          <div className="p-4 border-b-2 border-slate-200 space-y-3">
+            <div className="flex items-center justify-between text-sm font-extrabold text-slate-700">
               <span>राष्ट्रीय आरोग्य कार्यक्रम</span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono font-bold text-blue-800 tabular-nums">
+              <span className="font-mono font-extrabold text-blue-800 tabular-nums">
                 वर्ष 2026
               </span>
             </div>
 
             <div>
               <div className="flex items-baseline justify-between mb-1">
-                <span className="text-xs font-semibold text-slate-700">
+                <span className="text-sm font-extrabold text-slate-900">
                   एकूण प्रगती (2026 Progress)
                 </span>
-                <span className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                <span className="text-base font-mono font-extrabold text-slate-950 tabular-nums">
                   {stats.completedPoints} / {stats.totalPoints} ({stats.completionPercentage}%)
                 </span>
               </div>
-              <div className="w-full h-2 bg-slate-100 rounded overflow-hidden">
+              <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
                 <div
                   className="h-full bg-blue-700 transition-all duration-200"
                   style={{ width: `${Math.max(2, stats.completionPercentage)}%` }}
@@ -405,10 +601,10 @@ export default function App() {
                   setActiveTab('checklist');
                   setStatusFilter('all');
                 }}
-                className="p-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded text-left cursor-pointer"
+                className="p-2.5 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md text-left cursor-pointer"
               >
-                <div className="text-[11px] text-slate-500">एकूण मुद्दे</div>
-                <div className="text-sm font-mono font-bold text-slate-900 tabular-nums">
+                <div className="text-xs font-extrabold text-slate-700">एकूण मुद्दे</div>
+                <div className="text-base font-mono font-extrabold text-slate-950 tabular-nums">
                   {stats.totalPoints}
                 </div>
               </button>
@@ -418,10 +614,10 @@ export default function App() {
                   setActiveTab('checklist');
                   setStatusFilter('completed');
                 }}
-                className="p-2 bg-emerald-50/60 hover:bg-emerald-100/70 border border-emerald-200 rounded text-left cursor-pointer"
+                className="p-2.5 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-300 rounded-md text-left cursor-pointer"
               >
-                <div className="text-[11px] text-emerald-800">पूर्ण (Done)</div>
-                <div className="text-sm font-mono font-bold text-emerald-800 tabular-nums">
+                <div className="text-xs font-extrabold text-emerald-900">पूर्ण (Done)</div>
+                <div className="text-base font-mono font-extrabold text-emerald-900 tabular-nums">
                   {stats.completedPoints}
                 </div>
               </button>
@@ -431,85 +627,69 @@ export default function App() {
                   setActiveTab('pending');
                   setStatusFilter('pending');
                 }}
-                className="p-2 bg-amber-50/70 hover:bg-amber-100/70 border border-amber-200 rounded text-left cursor-pointer"
+                className="p-2.5 bg-amber-50 hover:bg-amber-100 border-2 border-amber-300 rounded-md text-left cursor-pointer"
               >
-                <div className="text-[11px] text-amber-900">राहिलेले</div>
-                <div className="text-sm font-mono font-bold text-amber-900 tabular-nums">
+                <div className="text-xs font-extrabold text-amber-950">राहिलेले</div>
+                <div className="text-base font-mono font-extrabold text-amber-950 tabular-nums">
                   {stats.pendingPoints}
                 </div>
               </button>
             </div>
           </div>
 
-          {/* Area of Concern Selector (A to H) */}
-          <div className="p-4 border-b border-slate-200">
+          {/* Step 1 in Sidebar: Area of Concern Selector (A to H) */}
+          <div className="p-4 border-b-2 border-slate-200">
             <label
               htmlFor="sidebar-area-select"
-              className="block text-xs font-bold text-slate-700 mb-1.5"
+              className="block text-sm font-extrabold text-slate-900 mb-1.5"
             >
-              Area of Concern विभाग निवडा
+              1. विभाग निवडा (Area A–H)
             </label>
             <select
               id="sidebar-area-select"
               value={selectedArea}
-              onChange={(e) => {
-                setSelectedArea(e.target.value);
-                setSelectedRecordNo('ALL');
-              }}
-              className="w-full px-2.5 py-2 text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
+              onChange={(e) => handleSelectAreaCascade(e.target.value)}
+              className="w-full px-3 py-2.5 text-sm font-extrabold text-slate-950 bg-slate-50 border-2 border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
             >
-              <option value="ALL">
-                All Areas A–H ({stats.pendingPoints} राहिलेले / {stats.totalPoints} एकूण)
-              </option>
               {stats.byArea.map((a) => (
                 <option key={a.areaCode} value={a.areaCode}>
-                  Area {a.areaCode}: {a.marathiTitle} ({a.pending} बाकी / {a.total})
+                  Area {a.areaCode}: {a.marathiTitle} ({a.completed}/{a.total} पूर्ण)
                 </option>
               ))}
+              <option value="ALL">
+                सर्व विभाग (All Areas A–H · {stats.completedPoints}/{stats.totalPoints})
+              </option>
             </select>
           </div>
 
-          {/* 54 Misal Cover Record List (ME A4.1 to ME H3.1) */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-1 max-h-[calc(100vh-300px)]">
-            <div className="px-2 py-1 text-[11px] font-bold text-slate-500 flex items-center justify-between">
-              <span>रेकॉर्ड नंबर (ME Records)</span>
-              <span className="font-mono tabular-nums">{visibleSidebarRecords.length}</span>
+          {/* Step 2 in Sidebar: Points (ME Records) in Selected Area */}
+          <div className="flex-1 overflow-y-auto p-3 space-y-1.5 max-h-[calc(100vh-320px)]">
+            <div className="px-2 py-1 text-xs font-extrabold text-slate-700 flex items-center justify-between">
+              <span>2. मुख्य पॉईंट्स (Area {selectedArea} Points)</span>
+              <span className="font-mono tabular-nums">{areaRecords.length}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSelectedRecordNo('ALL')}
-              className={`w-full flex items-center justify-between px-3 py-2 text-xs rounded-md transition-colors cursor-pointer ${
-                selectedRecordNo === 'ALL'
-                  ? 'bg-blue-700 text-white font-semibold'
-                  : 'text-slate-700 hover:bg-slate-100 font-medium'
-              }`}
-            >
-              <span>सर्व रेकॉर्ड्स (All {stats.totalRecords} Records)</span>
-              <span className="font-mono tabular-nums">
-                {stats.completedPoints}/{stats.totalPoints}
-              </span>
-            </button>
-
-            {visibleSidebarRecords.map((rec) => {
-              const prog = getRecordProgress(rec, filesByPoint);
-              const isSelected = selectedRecordNo === rec.recordNo;
+            {areaRecords.map((rec) => {
+              const prog = getRecordProgress(rec, filesByPoint, pointNotes);
+              const isSelected = activeCoverRecord.recordNo === rec.recordNo && selectedRecordNo !== 'ALL';
               return (
                 <button
                   key={rec.recordNo}
                   type="button"
-                  onClick={() => setSelectedRecordNo(rec.recordNo)}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-xs rounded-md transition-colors text-left cursor-pointer ${
+                  onClick={() => handleSelectRecordCascade(rec.recordNo)}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm rounded-md transition-colors text-left cursor-pointer border ${
                     isSelected
-                      ? 'bg-blue-700 text-white font-semibold'
-                      : 'text-slate-700 hover:bg-slate-100'
+                      ? 'bg-blue-700 text-white font-extrabold border-blue-800'
+                      : 'text-slate-900 hover:bg-slate-100 font-bold border-slate-200'
                   }`}
                 >
                   <div className="min-w-0">
-                    <div className="font-mono font-bold tabular-nums">{rec.recordNo}</div>
+                    <div className="font-mono font-extrabold text-base tabular-nums">
+                      {rec.recordNo}
+                    </div>
                     <div
-                      className={`text-[11px] truncate ${
-                        isSelected ? 'text-blue-100' : 'text-slate-600'
+                      className={`text-xs font-bold truncate ${
+                        isSelected ? 'text-blue-100' : 'text-slate-700'
                       }`}
                       title={rec.marathiMeasurableElement}
                     >
@@ -517,12 +697,12 @@ export default function App() {
                     </div>
                   </div>
                   <span
-                    className={`font-mono text-xs tabular-nums shrink-0 ${
+                    className={`font-mono text-sm font-extrabold tabular-nums shrink-0 ${
                       isSelected
-                        ? 'text-white font-bold'
+                        ? 'text-white'
                         : prog.pending === 0
-                        ? 'text-emerald-700 font-bold'
-                        : 'text-slate-600'
+                        ? 'text-emerald-700'
+                        : 'text-slate-800'
                     }`}
                   >
                     {prog.completed}/{prog.total}
@@ -533,7 +713,7 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Mobile Slide-Over Drawer for 54 ME Records & Area Selection */}
+        {/* Mobile Slide-Over Drawer for Area -> Point -> Sub-Point */}
         {isMobileRecordsDrawerOpen && (
           <div
             className="no-print fixed inset-0 z-50 lg:hidden bg-slate-900/70 flex justify-start"
@@ -541,13 +721,13 @@ export default function App() {
             aria-modal="true"
             aria-label="Select Area of Concern and ME Record"
           >
-            <div className="bg-white w-80 max-w-[88vw] h-full flex flex-col overflow-hidden">
-              <div className="p-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+            <div className="bg-white w-85 max-w-[90vw] h-full flex flex-col overflow-hidden">
+              <div className="p-4 border-b-2 border-slate-200 flex items-center justify-between bg-slate-50">
                 <div>
-                  <div className="text-sm font-bold text-slate-900">
-                    रेकॉर्ड निवडा (54 ME Records)
+                  <div className="text-base font-extrabold text-slate-950">
+                    विभाग व पॉईंट निवडा (Area &amp; Point)
                   </div>
-                  <div className="text-xs text-slate-600">
+                  <div className="text-sm font-bold text-slate-700">
                     पूर्ण: {stats.completedPoints} / एकूण: {stats.totalPoints}
                   </div>
                 </div>
@@ -555,86 +735,65 @@ export default function App() {
                   type="button"
                   onClick={() => setIsMobileRecordsDrawerOpen(false)}
                   aria-label="Close Records Drawer"
-                  className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md cursor-pointer"
+                  className="p-1.5 text-slate-600 hover:text-slate-950 rounded-md cursor-pointer"
                 >
-                  <X className="w-5 h-5" />
+                  <X className="w-6 h-6" />
                 </button>
               </div>
 
-              <div className="p-3 border-b border-slate-200">
+              <div className="p-3.5 border-b-2 border-slate-200">
                 <label
                   htmlFor="mobile-area-select"
-                  className="block text-xs font-bold text-slate-700 mb-1"
+                  className="block text-sm font-extrabold text-slate-900 mb-1"
                 >
-                  Area of Concern विभाग निवडा
+                  1. विभाग निवडा (Area A–H)
                 </label>
                 <select
                   id="mobile-area-select"
                   value={selectedArea}
-                  onChange={(e) => {
-                    setSelectedArea(e.target.value);
-                    setSelectedRecordNo('ALL');
-                  }}
-                  className="w-full px-2.5 py-2 text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-300 rounded-md"
+                  onChange={(e) => handleSelectAreaCascade(e.target.value)}
+                  className="w-full px-3 py-2.5 text-sm font-extrabold text-slate-950 bg-slate-50 border-2 border-slate-300 rounded-md"
                 >
-                  <option value="ALL">
-                    All Areas A–H ({stats.pendingPoints} बाकी / {stats.totalPoints})
-                  </option>
                   {stats.byArea.map((a) => (
                     <option key={a.areaCode} value={a.areaCode}>
-                      Area {a.areaCode}: {a.marathiTitle} ({a.pending} बाकी / {a.total})
+                      Area {a.areaCode}: {a.marathiTitle} ({a.completed}/{a.total})
                     </option>
                   ))}
+                  <option value="ALL">सर्व विभाग (All Areas A–H)</option>
                 </select>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3 space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedRecordNo('ALL');
-                    setIsMobileRecordsDrawerOpen(false);
-                  }}
-                  className={`w-full flex items-center justify-between px-3 py-2.5 text-xs rounded-md transition-colors cursor-pointer ${
-                    selectedRecordNo === 'ALL'
-                      ? 'bg-blue-700 text-white font-semibold'
-                      : 'text-slate-700 hover:bg-slate-100 font-medium'
-                  }`}
-                >
-                  <span>सर्व रेकॉर्ड्स (All {stats.totalRecords} Records)</span>
-                  <span className="font-mono tabular-nums">
-                    {stats.completedPoints}/{stats.totalPoints}
-                  </span>
-                </button>
-
-                {visibleSidebarRecords.map((rec) => {
-                  const prog = getRecordProgress(rec, filesByPoint);
-                  const isSelected = selectedRecordNo === rec.recordNo;
+              <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+                {areaRecords.map((rec) => {
+                  const prog = getRecordProgress(rec, filesByPoint, pointNotes);
+                  const isSelected = activeCoverRecord.recordNo === rec.recordNo;
                   return (
                     <button
                       key={rec.recordNo}
                       type="button"
                       onClick={() => {
-                        setSelectedRecordNo(rec.recordNo);
+                        handleSelectRecordCascade(rec.recordNo);
                         setIsMobileRecordsDrawerOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs rounded-md transition-colors text-left cursor-pointer ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-3 text-sm rounded-md transition-colors text-left cursor-pointer border ${
                         isSelected
-                          ? 'bg-blue-700 text-white font-semibold'
-                          : 'text-slate-700 hover:bg-slate-100'
+                          ? 'bg-blue-700 text-white font-extrabold border-blue-800'
+                          : 'text-slate-900 hover:bg-slate-100 font-bold border-slate-200'
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="font-mono font-bold tabular-nums">{rec.recordNo}</div>
+                        <div className="font-mono font-extrabold text-base tabular-nums">
+                          {rec.recordNo}
+                        </div>
                         <div
-                          className={`text-[11px] truncate ${
-                            isSelected ? 'text-blue-100' : 'text-slate-500'
+                          className={`text-xs font-bold truncate ${
+                            isSelected ? 'text-blue-100' : 'text-slate-700'
                           }`}
                         >
-                          Page {rec.pageNumbers.join(', ')} · {rec.subject}
+                          {rec.marathiMeasurableElement}
                         </div>
                       </div>
-                      <span className="font-mono text-xs tabular-nums shrink-0">
+                      <span className="font-mono text-sm font-extrabold tabular-nums shrink-0">
                         {prog.completed}/{prog.total}
                       </span>
                     </button>
@@ -646,169 +805,288 @@ export default function App() {
         )}
 
         {/* Right Main Content Viewport */}
-        <main className="flex-1 min-w-0 p-3 md:p-6 space-y-4 md:space-y-6">
-          {/* Mobile Compact Quick Summary & Record Filter Strip (Visible on <lg screens) */}
-          <div className="no-print flex lg:hidden flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg p-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsMobileRecordsDrawerOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
-              >
-                <Filter className="w-3.5 h-3.5" />
-                <span>
-                  {selectedRecordNo === 'ALL'
-                    ? `रेकॉर्ड निवडा (${stats.totalRecords})`
-                    : selectedRecordNo}
-                </span>
-              </button>
-              <div className="text-xs font-mono font-bold text-slate-800 tabular-nums">
-                पूर्ण: {stats.completedPoints}/{stats.totalPoints} · बाकी:{' '}
-                <span className="text-amber-800">{stats.pendingPoints}</span>
-              </div>
-            </div>
-          </div>
-
+        <main className="flex-1 min-w-0 p-3 md:p-6 space-y-4 md:space-y-5">
           {/* Notification Banner */}
           {bannerNotice && (
-            <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-md text-xs text-blue-900">
-              <div className="flex items-center gap-2 font-medium">
-                <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0" />
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-blue-50 border-2 border-blue-300 rounded-lg text-sm md:text-base font-extrabold text-blue-950">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-blue-700 shrink-0" />
                 <span>{bannerNotice}</span>
               </div>
-              <div className="flex items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setBannerNotice(null)}
-                  className="text-blue-700 hover:underline font-semibold cursor-pointer"
-                >
-                  Dismiss
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setBannerNotice(null)}
+                className="text-blue-800 hover:underline font-extrabold cursor-pointer"
+              >
+                बंद करा (Dismiss)
+              </button>
             </div>
           )}
 
           {/* TAB 1 & TAB 2: CHECKLIST & PENDING POINTS TRACKER */}
           {(activeTab === 'checklist' || activeTab === 'pending') && (
             <div className="space-y-4 md:space-y-5">
-              {/* Print-Only Official Document Banner for Filtered Checklists */}
+              {/* Print-Only Official Document Banner */}
               <div className="print-only border-2 border-slate-900 p-4 mb-4">
                 <div className="text-center space-y-1 border-b-2 border-slate-900 pb-3">
-                  <div className="text-lg font-bold text-slate-950">
+                  <div className="text-xl font-extrabold text-slate-950">
                     MISAL COVER &amp; NQAS CHECKLIST REPORT (मिसल कव्हर २०२६)
                   </div>
-                  <div className="text-base font-bold text-slate-900">
+                  <div className="text-lg font-extrabold text-slate-900">
                     कार्यालय:- प्राथमिक आरोग्य केंद्र भादा · शाखा:- राष्ट्रीय आरोग्य कार्यक्रम · वर्ष:- 2026
                   </div>
                 </div>
-                <div className="flex items-center justify-between pt-2.5 text-xs font-mono font-bold text-slate-900 tabular-nums">
+                <div className="flex items-center justify-between pt-2.5 text-sm font-mono font-extrabold text-slate-900 tabular-nums">
                   <span>
-                    Filter: {effectiveStatusFilter.toUpperCase()} | Area: {selectedArea} | Record:{' '}
-                    {selectedRecordNo}
+                    Area: {selectedArea} | Point: {selectedRecordNo} | Sub-Point: {selectedSubPointId}
                   </span>
                   <span>
-                    Showing {filteredPoints.length} Points (Completed: {stats.completedPoints} / Total:{' '}
-                    {stats.totalPoints} / Pending: {stats.pendingPoints})
+                    Completed: {stats.completedPoints} / Total: {stats.totalPoints}
                   </span>
                 </div>
               </div>
 
-              {/* Data Visualization Section at the top of the 'Checklist' tab (Pie Chart: Completed vs Pending, Bar Chart: Area A-H Progress) */}
+              {/* Data Visualization Section at the top of the 'Checklist' tab */}
               {activeTab === 'checklist' && (
                 <NqasAnalyticsSection
                   stats={stats}
                   selectedArea={selectedArea}
                   statusFilter={effectiveStatusFilter}
-                  onSelectArea={(areaCode) => setSelectedArea(areaCode)}
+                  onSelectArea={(areaCode) => handleSelectAreaCascade(areaCode)}
                   onSelectStatus={(status) => setStatusFilter(status)}
                 />
               )}
 
-              {/* Area-wise Remaining Points Tracker Strip ("राहिलेले मुद्दे कोणते ते दिसावे") */}
+              {/* 3-LEVEL HIERARCHICAL CASCADE SELECTOR: Area (A-H) -> Point (ME Code) -> Sub-Point & RR */}
               <section
-                aria-label="Area of Concern Remaining Points Summary"
-                className="no-print bg-white border border-slate-200 rounded-lg p-3.5 md:p-4 space-y-3"
+                aria-label="3-Step Area, Point, and Sub-Point & RR Selector"
+                className="no-print bg-white border-2 border-blue-700 rounded-xl p-4 md:p-5 space-y-4 shadow-xs"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-200 pb-3">
                   <div>
-                    <h1 className="text-sm md:text-base font-bold text-slate-900">
+                    <h1 className="text-lg md:text-xl font-extrabold text-slate-950">
                       {activeTab === 'pending'
                         ? `राहिलेले मुद्दे ट्रॅकर (Pending NQAS 2026 Points: ${stats.pendingPoints} बाकी)`
-                        : 'NQAS 2026 मिसल कव्हर व मुद्देनिहाय पुरावे व्यवस्थापन — प्राथमिक आरोग्य केंद्र भादा'}
+                        : 'NQAS 2026 मुद्दे निवडक (Area → Point → Sub-Point & RR निवडा)'}
                     </h1>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      प्रत्येक मुद्द्यानुसार PDF किंवा कॅमेरा फोटो अपलोड करा · एकत्रित PDF पहा व प्रिंट करा (Mobile &amp; PC)
+                    <p className="text-sm md:text-base font-bold text-slate-700 mt-0.5">
+                      १. प्रथम Area (A–H) निवडा → २. नंतर मुख्य Point (ME Code) निवडा → ३. नंतर सब-पॉईंट व RR निवडा
                     </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1.5 bg-blue-50 border-2 border-blue-300 rounded-md font-mono font-extrabold text-sm md:text-base text-blue-950">
+                      {activeCoverRecord.recordNo} प्रगती: {activeRecordProgress.completed}/
+                      {activeRecordProgress.total} पूर्ण
+                    </span>
                   </div>
                 </div>
 
-                {/* 8 Area of Concern Quick Filter Cards (Horizontal scroll on mobile, 4-col grid on PC) */}
-                <div className="flex md:grid md:grid-cols-2 lg:grid-cols-4 gap-2 pt-1 overflow-x-auto pb-1">
-                  {stats.byArea.map((area) => {
-                    const active = selectedArea === area.areaCode;
-                    return (
-                      <button
-                        key={area.areaCode}
-                        type="button"
-                        onClick={() =>
-                          setSelectedArea(active ? 'ALL' : area.areaCode)
-                        }
-                        className={`min-w-[148px] md:min-w-0 shrink-0 p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-blue-700 text-white border-blue-700'
-                            : 'bg-slate-50/70 hover:bg-slate-100 border-slate-200 text-slate-900'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span>Area {area.areaCode}</span>
-                          <span className="font-mono tabular-nums">
-                            {area.completed}/{area.total}
-                          </span>
-                        </div>
-                        <div
-                          className={`text-[11px] truncate mt-0.5 ${
-                            active ? 'text-blue-100' : 'text-slate-600'
-                          }`}
-                        >
-                          {area.marathiTitle}
-                        </div>
-                        <div
-                          className={`text-[11px] font-mono font-semibold mt-1 tabular-nums ${
+                {/* STEP 1: AREA BUTTONS (Area A to Area H) */}
+                <div className="space-y-2">
+                  <div className="text-sm md:text-base font-extrabold text-slate-900">
+                    १. विभाग निवडा (Step 1: Select Area A–H):
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                    {stats.byArea.map((area) => {
+                      const active = selectedArea === area.areaCode;
+                      return (
+                        <button
+                          key={area.areaCode}
+                          type="button"
+                          onClick={() => handleSelectAreaCascade(area.areaCode)}
+                          className={`p-2.5 rounded-lg border-2 text-left transition-colors cursor-pointer ${
                             active
-                              ? 'text-amber-200'
-                              : area.pending > 0
-                              ? 'text-amber-800'
-                              : 'text-emerald-700'
+                              ? 'bg-blue-700 text-white border-blue-800 shadow-xs'
+                              : 'bg-slate-50 hover:bg-slate-100 border-slate-300 text-slate-950'
                           }`}
                         >
-                          {area.pending > 0
-                            ? `${area.pending} राहिलेले (Pending)`
-                            : '✓ सर्व पूर्ण'}
-                        </div>
-                      </button>
-                    );
-                  })}
+                          <div className="flex items-center justify-between text-base font-extrabold">
+                            <span>Area {area.areaCode}</span>
+                            <span className="font-mono text-sm tabular-nums">
+                              {area.completed}/{area.total}
+                            </span>
+                          </div>
+                          <div
+                            className={`text-xs font-extrabold truncate mt-0.5 ${
+                              active ? 'text-blue-100' : 'text-slate-700'
+                            }`}
+                          >
+                            {area.marathiTitle}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3 CASCADE DROPDOWNS: 1. Area Dropdown | 2. Point Dropdown | 3. Sub-Point & RR Dropdown */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+                  {/* Dropdown 1: Area (A-H) */}
+                  <div className="bg-slate-50 border-2 border-slate-300 rounded-lg p-3 space-y-1.5">
+                    <label
+                      htmlFor="cascade-area-select"
+                      className="block text-sm md:text-base font-extrabold text-blue-950"
+                    >
+                      १. Area विभाग (Area A–H)
+                    </label>
+                    <select
+                      id="cascade-area-select"
+                      value={selectedArea}
+                      onChange={(e) => handleSelectAreaCascade(e.target.value)}
+                      className="w-full px-3 py-2.5 text-base font-extrabold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                    >
+                      {stats.byArea.map((a) => (
+                        <option key={a.areaCode} value={a.areaCode}>
+                          Area {a.areaCode} — {a.marathiTitle} ({a.completed}/{a.total} पूर्ण)
+                        </option>
+                      ))}
+                      <option value="ALL">
+                        सर्व विभाग (All Areas A–H · {stats.completedPoints}/{stats.totalPoints})
+                      </option>
+                    </select>
+                  </div>
+
+                  {/* Dropdown 2: Point / ME Record */}
+                  <div className="bg-slate-50 border-2 border-slate-300 rounded-lg p-3 space-y-1.5">
+                    <label
+                      htmlFor="cascade-point-select"
+                      className="block text-sm md:text-base font-extrabold text-blue-950"
+                    >
+                      २. मुख्य Point निवडा (ME Record Code)
+                    </label>
+                    <select
+                      id="cascade-point-select"
+                      value={selectedRecordNo}
+                      onChange={(e) => handleSelectRecordCascade(e.target.value)}
+                      className="w-full px-3 py-2.5 text-base font-extrabold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                    >
+                      {areaRecords.map((rec) => {
+                        const p = getRecordProgress(rec, filesByPoint, pointNotes);
+                        return (
+                          <option key={rec.recordNo} value={rec.recordNo}>
+                            {rec.recordNo} — {rec.marathiMeasurableElement} ({p.completed}/{p.total}{' '}
+                            पूर्ण)
+                          </option>
+                        );
+                      })}
+                      <option value="ALL">
+                        या विभागातील सर्व Points ({areaRecords.length} Records)
+                      </option>
+                    </select>
+                  </div>
+
+                  {/* Dropdown 3: Sub-Point & RR Number */}
+                  <div className="bg-blue-50/70 border-2 border-blue-400 rounded-lg p-3 space-y-1.5">
+                    <label
+                      htmlFor="cascade-subpoint-select"
+                      className="block text-sm md:text-base font-extrabold text-blue-950"
+                    >
+                      ३. सब-पॉईंट व RR निवडा (Sub-Point &amp; RR)
+                    </label>
+                    <select
+                      id="cascade-subpoint-select"
+                      value={selectedSubPointId}
+                      onChange={(e) => handleSelectSubPointCascade(e.target.value)}
+                      className="w-full px-3 py-2.5 text-base font-extrabold text-slate-950 bg-white border-2 border-blue-600 rounded-md focus:outline-none focus:border-blue-800"
+                    >
+                      {subPointsForSelectedRecord.map((pt) => {
+                        const done = isPointCompleted(pt.id, filesByPoint, pointNotes);
+                        return (
+                          <option key={pt.id} value={pt.id}>
+                            सब-पॉईंट क्र. {pt.srNo} · {pt.rrNo} ({done ? '✓ पूर्ण' : '○ बाकी'}) —{' '}
+                            {pt.description.slice(0, 48)}
+                          </option>
+                        );
+                      })}
+                      <option value="ALL">
+                        या Point मधील सर्व सब-पॉईंट्स पहा ({subPointsForSelectedRecord.length} Sub-Points)
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* QUICK SUB-POINT & RR BAR + PREV/NEXT BUTTONS */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t-2 border-slate-200">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm md:text-base font-extrabold text-slate-800">
+                      {activeCoverRecord.recordNo} सब-पॉईंट्स (RR):
+                    </span>
+                    {activeCoverRecord.points.map((pt) => {
+                      const isCurrent = selectedSubPointId === pt.id;
+                      const isDone = isPointCompleted(pt.id, filesByPoint, pointNotes);
+                      return (
+                        <button
+                          key={pt.id}
+                          type="button"
+                          onClick={() => handleSelectSubPointCascade(pt.id)}
+                          className={`px-3 py-1.5 rounded-md font-mono text-sm md:text-base font-extrabold border-2 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-blue-700 text-white border-blue-800'
+                              : isDone
+                              ? 'bg-emerald-50 text-emerald-900 border-emerald-400 hover:bg-emerald-100'
+                              : 'bg-slate-100 text-slate-900 border-slate-300 hover:bg-slate-200'
+                          }`}
+                        >
+                          Sr.{pt.srNo} · {pt.rrNo} {isDone ? '✓' : ''}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleSelectSubPointCascade(
+                          selectedSubPointId === 'ALL'
+                            ? activeCoverRecord.points[0]?.id || 'ALL'
+                            : 'ALL'
+                        )
+                      }
+                      className={`px-3 py-1.5 rounded-md text-sm md:text-base font-extrabold border-2 transition-colors cursor-pointer ${
+                        selectedSubPointId === 'ALL'
+                          ? 'bg-slate-900 text-white border-slate-950'
+                          : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      सर्व {activeCoverRecord.points.length} सब-पॉईंट्स
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStepSubPoint(-1)}
+                      className="inline-flex items-center gap-1 px-3.5 py-2 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md cursor-pointer"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                      <span>मागील सब-पॉईंट (Prev RR)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStepSubPoint(1)}
+                      className="inline-flex items-center gap-1 px-3.5 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 border-2 border-blue-800 rounded-md cursor-pointer"
+                    >
+                      <span>पुढील सब-पॉईंट (Next RR)</span>
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </div>
                 </div>
               </section>
 
               {/* Search, Status Segmented Bar & Mobile/PC Interface Mode Switcher */}
-              <div className="no-print bg-white border border-slate-200 rounded-lg p-3.5 md:p-4 flex flex-wrap items-center justify-between gap-3">
-                {/* Search input */}
-                <div className="relative flex-1 min-w-[220px]">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="no-print bg-white border-2 border-slate-200 rounded-lg p-3.5 md:p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[240px]">
+                  <Search className="w-5 h-5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     type="search"
                     aria-label="Search NQAS reference points by RR number, ME record, or keyword"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="मुद्दा किंवा पुरावा शोधा (उदा. RR-001, ME A4.1, हिवताप, क्षयरोग, कुष्ठरोग, लसीकरण, बेडका, Malaria, TB)..."
-                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:border-blue-700"
+                    placeholder="कोणताही मुद्दा शोधा (उदा. RR-001, ME A4.1, हिवताप, क्षयरोग, कुष्ठरोग, लसीकरण)..."
+                    className="w-full pl-10 pr-3 py-2.5 text-sm md:text-base font-bold text-slate-950 bg-slate-50 border-2 border-slate-300 rounded-md focus:outline-none focus:bg-white focus:border-blue-700"
                   />
                 </div>
 
-                {/* Interactive Segmented Status Filter Controls */}
                 <div
-                  className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto"
+                  className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-lg overflow-x-auto"
                   role="group"
                   aria-label="Filter points by completion status"
                 >
@@ -818,13 +1096,13 @@ export default function App() {
                       setActiveTab('checklist');
                       setStatusFilter('all');
                     }}
-                    className={`px-2.5 md:px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-2 text-sm font-extrabold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       effectiveStatusFilter === 'all'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-700 hover:text-slate-950'
                     }`}
                   >
-                    सर्व मुद्दे ({stats.totalPoints})
+                    सर्व ({stats.totalPoints})
                   </button>
                   <button
                     type="button"
@@ -832,10 +1110,10 @@ export default function App() {
                       setActiveTab('pending');
                       setStatusFilter('pending');
                     }}
-                    className={`px-2.5 md:px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-2 text-sm font-extrabold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       effectiveStatusFilter === 'pending'
-                        ? 'bg-white text-amber-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-amber-950 shadow-xs'
+                        : 'text-slate-700 hover:text-slate-950'
                     }`}
                   >
                     राहिलेले ({stats.pendingPoints})
@@ -846,17 +1124,16 @@ export default function App() {
                       setActiveTab('checklist');
                       setStatusFilter('completed');
                     }}
-                    className={`px-2.5 md:px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-3 py-2 text-sm font-extrabold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       effectiveStatusFilter === 'completed'
-                        ? 'bg-white text-emerald-800 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-emerald-900 shadow-xs'
+                        : 'text-slate-700 hover:text-slate-950'
                     }`}
                   >
                     पूर्ण ({stats.completedPoints})
                   </button>
                 </div>
 
-                {/* Mobile Cards / PC Table Interface Switcher + Combined PDF Button */}
                 <div className="flex flex-wrap items-center gap-2">
                   <div
                     className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg"
@@ -866,35 +1143,33 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setDeviceViewMode('pc-table')}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-extrabold rounded transition-colors cursor-pointer ${
                         deviceViewMode === 'pc-table'
                           ? 'bg-white text-blue-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-700 hover:text-slate-950'
                       }`}
-                      title="PC Table View"
                     >
-                      <LayoutList className="w-3.5 h-3.5" />
+                      <LayoutList className="w-4 h-4" />
                       <span>PC Table</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeviceViewMode('mobile-cards')}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded transition-colors cursor-pointer ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-extrabold rounded transition-colors cursor-pointer ${
                         deviceViewMode === 'mobile-cards'
                           ? 'bg-white text-blue-800 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-700 hover:text-slate-950'
                       }`}
-                      title="Mobile Touch Card View"
                     >
-                      <LayoutGrid className="w-3.5 h-3.5" />
-                      <span>Mobile Cards</span>
+                      <LayoutGrid className="w-4 h-4" />
+                      <span>Cards</span>
                     </button>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => openCombinedForRecord(activeCoverRecord)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-extrabold text-blue-900 bg-blue-50 hover:bg-blue-100 border-2 border-blue-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <FileCheck2 className="w-4 h-4" />
                     <span>
@@ -906,118 +1181,137 @@ export default function App() {
 
               {/* Points Data Grid (PC Table + Mobile Cards) */}
               {isLoadingDb ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
+                <div className="bg-white border-2 border-slate-200 rounded-lg p-8 text-center text-lg font-extrabold text-slate-700">
                   Loading 2026 NQAS Misal Cover checklist and evidence repository...
                 </div>
               ) : filteredPoints.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-3">
-                  <p className="text-sm font-bold text-slate-900">
-                    निवडलेल्या फिल्टरनुसार कोणताही मुद्दा सापडला नाही (No matching reference points).
+                <div className="bg-white border-2 border-slate-200 rounded-lg p-10 text-center space-y-3">
+                  <p className="text-lg font-extrabold text-slate-950">
+                    निवडलेल्या फिल्टरनुसार हा सब-पॉईंट या यादीत नाही (No matching point for current status filter).
                   </p>
-                  <p className="text-xs text-slate-600">
-                    Try clearing the search query or switching back to &ldquo;सर्व मुद्दे (All Points)&rdquo;.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedArea('ALL');
-                      setSelectedRecordNo('ALL');
-                      setStatusFilter('all');
-                      setActiveTab('checklist');
-                      setSearchQuery('');
-                    }}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
-                  >
-                    Reset Filters (सर्व मुद्दे दाखवा)
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStatusFilter('all');
+                        setActiveTab('checklist');
+                        setSearchQuery('');
+                      }}
+                      className="px-4 py-2.5 text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                    >
+                      हा सब-पॉईंट दाखवा (Show Current Sub-Point)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubPointId('ALL')}
+                      className="px-4 py-2.5 text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md cursor-pointer"
+                    >
+                      या Point मधील सर्व सब-पॉईंट्स दाखवा
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <>
-                  {/* 1. MOBILE CARDS INTERFACE (Default on Mobile <768px or when "Mobile Cards" selected) */}
-                  <div className={`${cardsContainerClass} space-y-3`}>
-                    <div className="px-3 py-2 bg-white border border-slate-200 rounded-lg flex items-center justify-between text-xs text-slate-600">
-                      <span>
-                        Showing <strong className="font-mono text-slate-900">{filteredPoints.length}</strong> points
-                      </span>
-                      <span className="font-mono text-blue-800 font-semibold">
-                        Mobile Touch Interface · वर्ष 2026
-                      </span>
-                    </div>
-
+                  {/* 1. MOBILE CARDS INTERFACE */}
+                  <div className={`${cardsContainerClass} space-y-4`}>
                     {filteredPoints.map((pt) => {
                       const ptFiles = filesByPoint[pt.id] || [];
-                      const completed = isPointCompleted(pt.id, filesByPoint);
+                      const ptNote = pointNotes[pt.id] || '';
+                      const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
                       const parentRecord =
                         records.find((r) => r.recordNo === pt.recordNo) || records[0];
 
                       return (
                         <div
                           key={pt.id}
-                          className="bg-white border border-slate-200 rounded-lg p-3.5 space-y-3"
+                          className="bg-white border-2 border-slate-300 rounded-xl p-4 space-y-4 shadow-xs"
                         >
-                          {/* Card Header: Record Badge + RR Code + Completion Status */}
-                          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
-                            <div className="flex items-center gap-2">
+                          <div className="flex items-center justify-between gap-2 pb-3 border-b-2 border-slate-200">
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
                                 onClick={() => {
                                   setSelectedRecordNo(pt.recordNo);
                                   setActiveTab('misal-cover');
                                 }}
-                                className="font-mono font-bold text-xs text-blue-800 bg-blue-50 px-2 py-1 rounded border border-blue-200 cursor-pointer"
+                                className="font-mono font-extrabold text-base text-blue-900 bg-blue-50 px-3 py-1 rounded-md border-2 border-blue-300 cursor-pointer"
                               >
                                 {pt.recordNo}
                               </button>
-                              <span className="font-mono font-bold text-xs text-slate-900 tabular-nums">
-                                {pt.rrNo}
-                              </span>
-                              <span className="text-[11px] font-mono text-slate-500">
-                                Sr.{pt.srNo} · Pg {pt.pageNo}
+                              <span className="font-mono font-extrabold text-base md:text-lg text-slate-950 bg-slate-100 px-3 py-1 rounded-md border-2 border-slate-300 tabular-nums">
+                                सब-पॉईंट क्र. {pt.srNo} · {pt.rrNo}
                               </span>
                             </div>
 
                             {completed ? (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
-                                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                              <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-md border-2 border-emerald-300">
+                                <CheckCircle2 className="w-5 h-5 shrink-0" />
                                 <span>पूर्ण ({ptFiles.length})</span>
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800">
-                                <AlertCircle className="w-4 h-4 shrink-0" />
+                              <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-amber-900 bg-amber-50 px-3 py-1 rounded-md border-2 border-amber-300">
+                                <AlertCircle className="w-5 h-5 shrink-0" />
                                 <span>राहिलेला</span>
                               </span>
                             )}
                           </div>
 
-                          {/* Point Description + Marathi Checkpoint & Means of Verification */}
-                          <div className="space-y-2">
-                            <div className="text-sm font-bold text-slate-900 leading-snug">
+                          <div className="space-y-3">
+                            <div className="text-lg md:text-xl font-extrabold text-slate-950 leading-snug">
                               {pt.description}
                             </div>
-                            <div className="text-xs font-bold text-blue-900 leading-snug">
-                              मराठी तपासणी मुद्दा: {pt.marathiCheckpoint}
+                            <div className="text-base md:text-lg font-extrabold text-blue-900 leading-snug">
+                              मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
                             </div>
-                            <div className="bg-blue-50/80 border border-blue-200 rounded-md p-2.5 space-y-1 text-xs">
-                              <div className="font-bold text-slate-900 flex flex-wrap items-center justify-between gap-1">
-                                <span>काय माहिती / पुरावा घ्यायचा (Means of Verification):</span>
-                                <span className="font-mono text-[11px] px-1.5 py-0.5 bg-white border border-blue-300 rounded text-blue-900">
+                            <div className="bg-blue-50 border-2 border-blue-300 rounded-lg p-3.5 space-y-2 text-base">
+                              <div className="font-extrabold text-slate-950 flex flex-wrap items-center justify-between gap-2">
+                                <span>काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification):</span>
+                                <span className="font-mono text-sm font-extrabold px-2.5 py-1 bg-white border-2 border-blue-400 rounded text-blue-950">
                                   {pt.assessmentMethod}
                                 </span>
                               </div>
-                              <div className="text-slate-800 font-medium leading-relaxed">
+                              <div className="text-slate-950 font-bold text-base md:text-lg leading-relaxed">
                                 {pt.marathiMeansOfVerification}
                               </div>
                               {pt.meansOfVerification && (
-                                <div className="text-[11px] text-slate-600">
-                                  <span className="font-semibold">Toolkit MOV:</span>{' '}
-                                  {pt.meansOfVerification}
+                                <div className="text-sm font-bold text-slate-700">
+                                  <span>Toolkit MOV:</span> {pt.meansOfVerification}
                                 </div>
                               )}
-                              <div className="text-[11px] text-blue-800 font-medium">
+                              <div className="text-sm font-extrabold text-blue-900">
                                 तपासणी पद्धत: {pt.marathiAssessmentMethod}
                               </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+
+                            {/* Direct Data Entry / Note Field per Sub-Point */}
+                            <div className="bg-slate-50 border-2 border-slate-300 rounded-lg p-3 space-y-2">
+                              <label
+                                htmlFor={`mob-note-${pt.id}`}
+                                className="block text-sm md:text-base font-extrabold text-slate-950"
+                              >
+                                या मुद्द्याची माहिती / डेटा एन्ट्री / रजिस्टर संदर्भ (Data Entry):
+                              </label>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  id={`mob-note-${pt.id}`}
+                                  type="text"
+                                  value={ptNote}
+                                  onChange={(e) => handleUpdatePointNote(pt, e.target.value)}
+                                  placeholder="येथे माहिती, रजिस्टर क्र., दिनांक किंवा शेरा टाईप करा..."
+                                  className="flex-1 px-3 py-2 text-base font-bold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSavePointNoteExplicit(pt)}
+                                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0"
+                                >
+                                  <Save className="w-4 h-4" />
+                                  <span>माहिती सेव्ह करा</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-700">
                               <span>{pt.marathiMeasurableElement}</span>
                               <span>·</span>
                               <span className="font-mono">01/04/2026</span>
@@ -1025,21 +1319,20 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => openCombinedForRecord(parentRecord)}
-                                className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                                className="text-blue-800 font-extrabold hover:underline cursor-pointer"
                               >
                                 {pt.recordNo} Misal PDF
                               </button>
                             </div>
                           </div>
 
-                          {/* Touch-Friendly Mobile Upload, Camera, Combined PDF & Drive Actions */}
-                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
                             <label
                               htmlFor={`mob-upload-${pt.id}`}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
                             >
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>PDF / Photo निवडा</span>
+                              <Upload className="w-4 h-4" />
+                              <span>PDF / Photo अपलोड करा</span>
                               <input
                                 id={`mob-upload-${pt.id}`}
                                 type="file"
@@ -1057,9 +1350,9 @@ export default function App() {
 
                             <label
                               htmlFor={`mob-camera-${pt.id}`}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-md cursor-pointer"
+                              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md cursor-pointer"
                             >
-                              <Camera className="w-3.5 h-3.5" />
+                              <Camera className="w-4 h-4" />
                               <span>कॅमेरा फोटो</span>
                               <input
                                 id={`mob-camera-${pt.id}`}
@@ -1079,7 +1372,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
-                              className="px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md cursor-pointer"
+                              className="px-3.5 py-2.5 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md cursor-pointer"
                             >
                               + Sample PDF
                             </button>
@@ -1088,57 +1381,56 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => openCombinedForPoint(pt)}
-                                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-4 py-2.5 text-sm md:text-base font-extrabold text-blue-900 bg-blue-50 hover:bg-blue-100 border-2 border-blue-300 rounded-md cursor-pointer"
                               >
-                                <Layers className="w-3.5 h-3.5" />
+                                <Layers className="w-4 h-4" />
                                 <span>एकत्रित PDF ({ptFiles.length})</span>
                               </button>
                             )}
                           </div>
 
-                          {/* Attached Evidence Files List on Mobile Card */}
                           {ptFiles.length > 0 && (
-                            <div className="space-y-1.5 pt-1">
+                            <div className="space-y-2 pt-2">
                               {ptFiles.map((file) => (
                                 <div
                                   key={file.id}
-                                  className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-md text-xs"
+                                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm md:text-base font-extrabold"
                                 >
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setPreviewTarget({ file, point: pt })
                                     }
-                                    className="flex items-center gap-1.5 text-left font-medium text-slate-800 hover:text-blue-700 truncate cursor-pointer"
+                                    className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
                                   >
                                     {file.mimeType === 'application/pdf' ? (
-                                      <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                                      <FileText className="w-5 h-5 text-red-600 shrink-0" />
                                     ) : (
-                                      <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
+                                      <ImageIcon className="w-5 h-5 text-emerald-600 shrink-0" />
                                     )}
-                                    <span className="truncate max-w-[160px] sm:max-w-[240px]">
+                                    <span className="truncate max-w-[180px] sm:max-w-[280px]">
                                       {file.name}
                                     </span>
                                   </button>
 
-                                  <div className="flex items-center gap-2 shrink-0">
+                                  <div className="flex items-center gap-2.5 shrink-0">
                                     <button
                                       type="button"
                                       onClick={() =>
                                         setPreviewTarget({ file, point: pt })
                                       }
                                       aria-label={`Preview ${file.name}`}
-                                      className="p-1 text-slate-600 hover:text-blue-700 cursor-pointer"
+                                      className="p-1.5 text-slate-700 hover:text-blue-800 cursor-pointer"
                                     >
-                                      <Eye className="w-4 h-4" />
+                                      <Eye className="w-5 h-5" />
                                     </button>
                                     <a
                                       href={file.dataUrl}
                                       download={file.name}
                                       aria-label={`Download ${file.name}`}
-                                      className="p-1 text-slate-600 hover:text-slate-900"
+                                      className="p-1.5 text-slate-700 hover:text-slate-950"
                                     >
-                                      <Download className="w-4 h-4" />
+                                      <Download className="w-5 h-5" />
                                     </a>
                                     <button
                                       type="button"
@@ -1146,9 +1438,9 @@ export default function App() {
                                         handleDeleteFile(file.id, pt.id)
                                       }
                                       aria-label={`Delete ${file.name}`}
-                                      className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                      className="p-1.5 text-slate-500 hover:text-red-600 cursor-pointer"
                                     >
-                                      <Trash2 className="w-4 h-4" />
+                                      <Trash2 className="w-5 h-5" />
                                     </button>
                                   </div>
                                 </div>
@@ -1160,35 +1452,17 @@ export default function App() {
                     })}
                   </div>
 
-                  {/* 2. PC DATA TABLE INTERFACE (Default on Desktop >=768px & Always used for @media print) */}
+                  {/* 2. PC DATA TABLE INTERFACE (Large Bold Typography) */}
                   <div
-                    className={`${tableContainerClass} print-document-card bg-white border border-slate-200 rounded-lg overflow-hidden`}
+                    className={`${tableContainerClass} print-document-card bg-white border-2 border-slate-300 rounded-xl overflow-hidden shadow-xs`}
                   >
-                    <div className="no-print px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                    <div className="no-print px-4 py-3.5 bg-slate-100 border-b-2 border-slate-300 flex flex-wrap items-center justify-between gap-2 text-sm md:text-base font-extrabold text-slate-900">
                       <div>
-                        Showing{' '}
-                        <strong className="font-mono text-slate-900 tabular-nums">
-                          {filteredPoints.length}
-                        </strong>{' '}
-                        reference points
-                        {selectedRecordNo !== 'ALL' && (
-                          <span>
-                            {' '}
-                            · Record{' '}
-                            <strong className="font-mono text-slate-900">
-                              {selectedRecordNo}
-                            </strong>
-                          </span>
-                        )}
-                        {selectedArea !== 'ALL' && (
-                          <span>
-                            {' '}
-                            · Area{' '}
-                            <strong className="font-mono text-slate-900">
-                              {selectedArea}
-                            </strong>
-                          </span>
-                        )}
+                        निवडलेला विभाग:{' '}
+                        <span className="font-mono text-blue-900">Area {selectedArea}</span> · मुख्य
+                        Point: <span className="font-mono text-blue-900">{selectedRecordNo}</span> ·
+                        दाखवलेले सब-पॉईंट्स:{' '}
+                        <span className="font-mono text-blue-900">{filteredPoints.length}</span>
                       </div>
                       <div className="font-mono tabular-nums">
                         कार्यालय:- प्राथमिक आरोग्य केंद्र भादा · वर्ष:- 2026
@@ -1198,22 +1472,23 @@ export default function App() {
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse">
                         <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-bold text-slate-600">
-                            <th className="py-3 px-4 w-28">रेकॉर्ड नं. (Record)</th>
-                            <th className="py-3 px-3 w-28">क्रमांक (Ref No)</th>
-                            <th className="py-3 px-4">
-                              Discription of Referance विवरण (मुद्दा)
+                          <tr className="border-b-2 border-slate-300 bg-slate-50 text-sm md:text-base font-extrabold text-slate-950">
+                            <th className="py-3.5 px-4 w-36">Point नं. (ME Code)</th>
+                            <th className="py-3.5 px-3 w-36">सब-पॉईंट व RR</th>
+                            <th className="py-3.5 px-4">
+                              तपासणी मुद्दा, माहिती व डेटा एन्ट्री (Checkpoint &amp; MOV)
                             </th>
-                            <th className="py-3 px-4 w-44">स्थिती (Status)</th>
-                            <th className="no-print py-3 px-4 w-[420px]">
-                              PDF / Photo Upload &amp; एकत्रित PDF
+                            <th className="py-3.5 px-4 w-48">स्थिती (Status)</th>
+                            <th className="no-print py-3.5 px-4 w-[430px]">
+                              PDF / Photo अपलोड &amp; एकत्रित PDF
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-200 text-xs">
+                        <tbody className="divide-y-2 divide-slate-200 text-base">
                           {filteredPoints.map((pt) => {
                             const ptFiles = filesByPoint[pt.id] || [];
-                            const completed = isPointCompleted(pt.id, filesByPoint);
+                            const ptNote = pointNotes[pt.id] || '';
+                            const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
                             const parentRecord =
                               records.find((r) => r.recordNo === pt.recordNo) || records[0];
 
@@ -1223,60 +1498,99 @@ export default function App() {
                                 className="hover:bg-slate-50/80 transition-colors align-top"
                               >
                                 {/* Record No & Page */}
-                                <td className="py-3.5 px-4 font-mono tabular-nums">
+                                <td className="py-4 px-4 font-mono tabular-nums">
                                   <button
                                     type="button"
                                     onClick={() => {
                                       setSelectedRecordNo(pt.recordNo);
                                       setActiveTab('misal-cover');
                                     }}
-                                    className="font-bold text-blue-800 hover:underline text-left cursor-pointer"
+                                    className="text-base md:text-lg font-extrabold text-blue-800 hover:underline text-left cursor-pointer"
                                     title="Open 2026 Misal Cover Sheet for this record"
                                   >
                                     {pt.recordNo}
                                   </button>
-                                  <div className="text-[11px] text-slate-500 mt-0.5">
-                                    Sr.{pt.srNo} · Pg {pt.pageNo}
+                                  <div className="text-sm font-extrabold text-slate-700 mt-1">
+                                    Area {pt.areaCode} · Pg {pt.pageNo}
                                   </div>
                                 </td>
 
-                                {/* RR Code & Assessment Method */}
-                                <td className="py-3.5 px-3 font-mono font-bold text-slate-900 tabular-nums">
-                                  <div>{pt.rrNo}</div>
+                                {/* Sub-point Sr No, RR Code & Assessment Method */}
+                                <td className="py-4 px-3 font-mono font-extrabold text-slate-950 tabular-nums">
+                                  <div className="text-base md:text-lg text-blue-950">
+                                    सब-पॉईंट क्र. {pt.srNo}
+                                  </div>
+                                  <div className="text-base md:text-lg text-slate-950 mt-0.5">
+                                    {pt.rrNo}
+                                  </div>
                                   <div
-                                    className="mt-1 inline-block px-1.5 py-0.5 text-[11px] font-mono font-bold bg-blue-50 text-blue-900 border border-blue-200 rounded"
+                                    className="mt-1.5 inline-block px-2 py-0.5 text-sm font-mono font-extrabold bg-blue-50 text-blue-950 border-2 border-blue-300 rounded"
                                     title={pt.marathiAssessmentMethod}
                                   >
                                     {pt.assessmentMethod}
                                   </div>
                                 </td>
 
-                                {/* Point Description, Marathi Checkpoint & Means of Verification */}
-                                <td className="py-3.5 px-4 space-y-1.5">
-                                  <div className="font-bold text-slate-900 text-sm leading-snug">
+                                {/* Point Description, Marathi Checkpoint, Means of Verification & Data Entry */}
+                                <td className="py-4 px-4 space-y-3">
+                                  <div className="font-extrabold text-slate-950 text-lg md:text-xl leading-snug">
                                     {pt.description}
                                   </div>
-                                  <div className="font-bold text-blue-900 text-xs leading-snug">
+                                  <div className="font-extrabold text-blue-900 text-base md:text-lg leading-snug">
                                     मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
                                   </div>
-                                  <div className="bg-blue-50/70 border border-blue-200 rounded-md p-2.5 space-y-1 text-xs">
-                                    <div className="font-bold text-slate-900">
+                                  <div className="bg-blue-50/90 border-2 border-blue-300 rounded-lg p-3.5 space-y-1.5">
+                                    <div className="font-extrabold text-slate-950 text-base">
                                       काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification — पडताळणीचे साधन):
                                     </div>
-                                    <div className="text-slate-800 font-medium leading-relaxed">
+                                    <div className="text-slate-950 font-extrabold text-base md:text-lg leading-relaxed">
                                       {pt.marathiMeansOfVerification}
                                     </div>
                                     {pt.meansOfVerification && (
-                                      <div className="text-[11px] text-slate-600">
-                                        <span className="font-semibold">Toolkit MOV:</span>{' '}
-                                        {pt.meansOfVerification}
+                                      <div className="text-sm font-bold text-slate-700">
+                                        <span>Toolkit MOV:</span> {pt.meansOfVerification}
                                       </div>
                                     )}
-                                    <div className="text-[11px] font-semibold text-blue-800">
+                                    <div className="text-sm font-extrabold text-blue-900">
                                       तपासणी पद्धत: {pt.marathiAssessmentMethod}
                                     </div>
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 pt-0.5">
+
+                                  {/* Data Entry / Note Input for this Sub-Point & RR */}
+                                  <div className="no-print bg-slate-50 border-2 border-slate-300 rounded-lg p-3 space-y-2">
+                                    <label
+                                      htmlFor={`pc-note-${pt.id}`}
+                                      className="block text-sm md:text-base font-extrabold text-slate-950"
+                                    >
+                                      या मुद्द्याची माहिती / डेटा एन्ट्री / रजिस्टर संदर्भ (Data Entry):
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        id={`pc-note-${pt.id}`}
+                                        type="text"
+                                        value={ptNote}
+                                        onChange={(e) => handleUpdatePointNote(pt, e.target.value)}
+                                        placeholder="येथे माहिती, रजिस्टर क्र., दिनांक किंवा शेरा लिहा..."
+                                        className="flex-1 px-3 py-2 text-base font-bold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSavePointNoteExplicit(pt)}
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0"
+                                      >
+                                        <Save className="w-4 h-4" />
+                                        <span>सेव्ह करा</span>
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {ptNote && (
+                                    <div className="print-only text-base font-extrabold text-slate-950">
+                                      नोंद / शेरा: {ptNote}
+                                    </div>
+                                  )}
+
+                                  <div className="flex flex-wrap items-center gap-2 text-sm font-extrabold text-slate-700 pt-0.5">
                                     <span>{pt.marathiMeasurableElement}</span>
                                     <span aria-hidden="true">·</span>
                                     <span className="font-mono tabular-nums">01/04/2026</span>
@@ -1287,47 +1601,51 @@ export default function App() {
                                       type="button"
                                       data-print-hide="true"
                                       onClick={() => openCombinedForRecord(parentRecord)}
-                                      className="no-print text-blue-700 hover:underline font-medium cursor-pointer"
+                                      className="no-print text-blue-800 hover:underline font-extrabold cursor-pointer"
                                     >
                                       View {pt.recordNo} Misal PDF
                                     </button>
                                   </div>
                                 </td>
 
-                                {/* Status (Unboxed clean text + semantic icon) */}
-                                <td className="py-3.5 px-4">
+                                {/* Status */}
+                                <td className="py-4 px-4">
                                   {completed ? (
-                                    <div className="space-y-1">
-                                      <div className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
-                                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                                    <div className="space-y-1.5">
+                                      <div className="inline-flex items-center gap-1.5 text-base md:text-lg font-extrabold text-emerald-800">
+                                        <CheckCircle2 className="w-5 h-5 shrink-0" />
                                         <span>पूर्ण (Completed)</span>
                                       </div>
-                                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                                        {ptFiles.length}{' '}
-                                        {ptFiles.length === 1 ? 'file' : 'files'} attached
+                                      <div className="text-sm text-slate-700 font-mono font-extrabold tabular-nums">
+                                        {ptFiles.length} फाईल जोडल्या
                                       </div>
+                                      {ptNote && (
+                                        <div className="text-sm font-extrabold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded px-2 py-1">
+                                          ✓ माहिती भरली: {ptNote}
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
-                                    <div className="space-y-1">
-                                      <div className="inline-flex items-center gap-1.5 font-bold text-amber-800">
-                                        <AlertCircle className="w-4 h-4 shrink-0" />
-                                        <span>राहिलेला मुद्दा (Pending)</span>
+                                    <div className="space-y-1.5">
+                                      <div className="inline-flex items-center gap-1.5 text-base md:text-lg font-extrabold text-amber-900">
+                                        <AlertCircle className="w-5 h-5 shrink-0" />
+                                        <span>राहिलेला मुद्दा</span>
                                       </div>
-                                      <div className="no-print text-[11px] text-slate-500">
-                                        PDF किंवा फोटो अपलोड करा
+                                      <div className="no-print text-sm font-bold text-slate-700">
+                                        माहिती भरा किंवा PDF/Photo अपलोड करा
                                       </div>
                                     </div>
                                   )}
                                 </td>
 
                                 {/* Upload PDF/Photo + Camera + Sample + Merged PDF & Uploaded Files List */}
-                                <td className="no-print py-3.5 px-4 space-y-2.5">
-                                  <div className="flex flex-wrap items-center gap-1.5">
+                                <td className="no-print py-4 px-4 space-y-3">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <label
                                       htmlFor={`file-upload-${pt.id}`}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                     >
-                                      <Upload className="w-3.5 h-3.5" />
+                                      <Upload className="w-4 h-4" />
                                       <span>Upload PDF / Photo</span>
                                       <input
                                         id={`file-upload-${pt.id}`}
@@ -1346,10 +1664,10 @@ export default function App() {
 
                                     <label
                                       htmlFor={`cam-upload-${pt.id}`}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                      className="inline-flex items-center gap-1.5 px-3 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
                                       title="Capture photo directly from camera"
                                     >
-                                      <Camera className="w-3.5 h-3.5" />
+                                      <Camera className="w-4 h-4" />
                                       <span>कॅमेरा</span>
                                       <input
                                         id={`cam-upload-${pt.id}`}
@@ -1369,7 +1687,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
-                                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                      className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                     >
                                       + Sample PDF
                                     </button>
@@ -1377,7 +1695,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => handleQuickSampleForPoint(pt, 'photo')}
-                                      className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                      className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                     >
                                       + Sample Photo
                                     </button>
@@ -1386,9 +1704,9 @@ export default function App() {
                                       <button
                                         type="button"
                                         onClick={() => openCombinedForPoint(pt)}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                       >
-                                        <Layers className="w-3.5 h-3.5" />
+                                        <Layers className="w-4 h-4" />
                                         <span>एकत्रित PDF ({ptFiles.length})</span>
                                       </button>
                                     )}
@@ -1396,50 +1714,50 @@ export default function App() {
 
                                   {/* Attached Files List */}
                                   {ptFiles.length > 0 && (
-                                    <div className="space-y-1.5 pt-1">
+                                    <div className="space-y-2 pt-1">
                                       {ptFiles.map((file) => (
                                         <div
                                           key={file.id}
-                                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded"
+                                          className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm md:text-base font-extrabold"
                                         >
                                           <button
                                             type="button"
                                             onClick={() =>
                                               setPreviewTarget({ file, point: pt })
                                             }
-                                            className="flex items-center gap-1.5 text-left font-medium text-slate-800 hover:text-blue-700 truncate cursor-pointer"
+                                            className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
                                             title="Click to preview file"
                                           >
                                             {file.mimeType === 'application/pdf' ? (
-                                              <FileText className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                                              <FileText className="w-4 h-4 text-red-600 shrink-0" />
                                             ) : (
-                                              <ImageIcon className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                              <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
                                             )}
-                                            <span className="truncate max-w-[170px]">
+                                            <span className="truncate max-w-[200px]">
                                               {file.name}
                                             </span>
                                           </button>
 
-                                          <div className="flex items-center gap-2 shrink-0">
+                                          <div className="flex items-center gap-2.5 shrink-0">
                                             <button
                                               type="button"
                                               onClick={() =>
                                                 setPreviewTarget({ file, point: pt })
                                               }
                                               aria-label={`Preview ${file.name}`}
-                                              className="text-slate-500 hover:text-blue-700 cursor-pointer"
+                                              className="text-slate-700 hover:text-blue-800 cursor-pointer"
                                               title="Preview"
                                             >
-                                              <Eye className="w-3.5 h-3.5" />
+                                              <Eye className="w-4 h-4" />
                                             </button>
                                             <a
                                               href={file.dataUrl}
                                               download={file.name}
                                               aria-label={`Download ${file.name}`}
-                                              className="text-slate-500 hover:text-slate-900"
+                                              className="text-slate-700 hover:text-slate-950"
                                               title="Download"
                                             >
-                                              <Download className="w-3.5 h-3.5" />
+                                              <Download className="w-4 h-4" />
                                             </a>
                                             {deletingFileId === file.id ? (
                                               <button
@@ -1447,7 +1765,7 @@ export default function App() {
                                                 onClick={() =>
                                                   handleDeleteFile(file.id, pt.id)
                                                 }
-                                                className="text-[11px] font-bold text-red-700 hover:underline cursor-pointer"
+                                                className="text-xs font-extrabold text-red-700 hover:underline cursor-pointer"
                                               >
                                                 Confirm?
                                               </button>
@@ -1456,10 +1774,10 @@ export default function App() {
                                                 type="button"
                                                 onClick={() => setDeletingFileId(file.id)}
                                                 aria-label={`Delete ${file.name}`}
-                                                className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                                className="text-slate-500 hover:text-red-600 cursor-pointer"
                                                 title="Delete"
                                               >
-                                                <Trash2 className="w-3.5 h-3.5" />
+                                                <Trash2 className="w-4 h-4" />
                                               </button>
                                             )}
                                           </div>
@@ -1483,23 +1801,22 @@ export default function App() {
           {/* TAB 3: OFFICIAL 2026 MISAL COVER SHEET */}
           {activeTab === 'misal-cover' && (
             <div className="space-y-4">
-              {/* Record Selector Bar */}
-              <div className="no-print bg-white border border-slate-200 rounded-lg p-3.5 md:p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="no-print bg-white border-2 border-slate-300 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
                 <div className="flex flex-wrap items-center gap-3">
                   <label
                     htmlFor="misal-record-picker"
-                    className="text-xs font-bold text-slate-700"
+                    className="text-base font-extrabold text-slate-900"
                   >
-                    मिसल कव्हर रेकॉर्ड निवडा (Select Record):
+                    मिसल कव्हर रेकॉर्ड निवडा (Select Point / Record):
                   </label>
                   <select
                     id="misal-record-picker"
                     value={activeCoverRecord.recordNo}
-                    onChange={(e) => setSelectedRecordNo(e.target.value)}
-                    className="px-3 py-2 text-xs font-mono font-bold text-slate-900 bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 max-w-full"
+                    onChange={(e) => handleSelectRecordCascade(e.target.value)}
+                    className="px-3.5 py-2.5 text-base font-mono font-extrabold text-slate-950 bg-slate-50 border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700 max-w-full"
                   >
                     {records.map((r) => {
-                      const p = getRecordProgress(r, filesByPoint);
+                      const p = getRecordProgress(r, filesByPoint, pointNotes);
                       return (
                         <option key={r.recordNo} value={r.recordNo}>
                           {r.recordNo} — {r.subject} ({p.completed}/{p.total} पूर्ण · Page{' '}
@@ -1510,10 +1827,10 @@ export default function App() {
                   </select>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs text-slate-600">
+                <div className="flex items-center gap-2 text-base font-extrabold text-slate-800">
                   <span>कार्यालय:- प्राथमिक आरोग्य केंद्र भादा</span>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono font-bold text-blue-800">वर्ष:- 2026</span>
+                  <span className="font-mono font-extrabold text-blue-800">वर्ष:- 2026</span>
                 </div>
               </div>
 
@@ -1531,32 +1848,32 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 4: ORIGINAL ATTACHED PDF REFERENCES (MISAL COVER + PHC TOOLKIT NHP) */}
+          {/* TAB 4: ORIGINAL ATTACHED PDF REFERENCES */}
           {activeTab === 'original-pdf' && (
             <div className="space-y-6">
-              <div className="bg-white border border-slate-200 rounded-lg p-4 md:p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+              <div className="bg-white border-2 border-slate-300 rounded-lg p-4 md:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b-2 border-slate-200">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-blue-700" />
+                    <h2 className="text-lg font-extrabold text-slate-950 flex items-center gap-2">
+                      <BookOpen className="w-5 h-5 text-blue-700" />
                       <span>
                         NQAS PHC Toolkit — Checklist for National Health Program (चेक पॉईंट व Means of Verification PDF)
                       </span>
                     </h2>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      All 54 ME codes (ME A4.1 to ME H3.1) and 279 checkpoints with Assessment Method &amp; Means of Verification from this PDF are translated into Marathi in the Checklist &amp; Misal Cover
+                    <p className="text-sm font-bold text-slate-700 mt-0.5">
+                      All 54 ME codes (ME A4.1 to ME H3.1) and 279 checkpoints with Assessment Method &amp; Means of Verification from this PDF are translated into Marathi
                     </p>
                   </div>
                   <a
                     href="./assets/aistudio/PHC_Toolkit_19March20_-_NHP_513bf73f.pdf"
                     download="PHC_Toolkit_19March20_NHP.pdf"
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                   >
                     <Download className="w-4 h-4" />
                     <span>Download PHC Toolkit PDF</span>
                   </a>
                 </div>
-                <div className="h-[65vh] w-full bg-slate-100 border border-slate-300 rounded overflow-hidden">
+                <div className="h-[65vh] w-full bg-slate-100 border-2 border-slate-300 rounded overflow-hidden">
                   <iframe
                     src="./assets/aistudio/PHC_Toolkit_19March20_-_NHP_513bf73f.pdf"
                     title="NQAS PHC Toolkit National Health Program PDF"
@@ -1565,14 +1882,14 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="bg-white border border-slate-200 rounded-lg p-4 md:p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+              <div className="bg-white border-2 border-slate-300 rounded-lg p-4 md:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b-2 border-slate-200">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                      <BookOpen className="w-4 h-4 text-blue-700" />
+                    <h2 className="text-lg font-extrabold text-slate-950 flex items-center gap-2">
+                      <BookOpen className="w-5 h-5 text-blue-700" />
                       <span>Original Attached Misal Cover PDF (मूळ ६० पानी मिसल कव्हर फाईल)</span>
                     </h2>
-                    <p className="text-xs text-slate-600 mt-0.5">
+                    <p className="text-sm font-bold text-slate-700 mt-0.5">
                       All 54 records (ME A4.1 to ME H3.1) and 279 points from this attached PDF have been digitized for Year 2026
                     </p>
                   </div>
@@ -1584,13 +1901,13 @@ export default function App() {
                         : './assets/aistudio/Misal_Cover_a3865822.pdf'
                     }
                     download="Misal_Cover_PHC_Bhada_Reference.pdf"
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
                   >
                     <Download className="w-4 h-4" />
                     <span>Download Misal Cover PDF</span>
                   </a>
                 </div>
-                <div className="h-[65vh] w-full bg-slate-100 border border-slate-300 rounded overflow-hidden">
+                <div className="h-[65vh] w-full bg-slate-100 border-2 border-slate-300 rounded overflow-hidden">
                   <iframe
                     src={
                       typeof window !== 'undefined' &&
@@ -1608,10 +1925,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation Bar (Visible on Mobile & Tablet <1024px, Hidden on Print) */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t border-slate-200 grid grid-cols-4 text-[11px] font-semibold text-slate-600"
+        className="no-print fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t-2 border-slate-300 grid grid-cols-4 text-xs font-extrabold text-slate-700"
       >
         <button
           type="button"
@@ -1620,10 +1937,10 @@ export default function App() {
             setStatusFilter('all');
           }}
           className={`flex flex-col items-center justify-center py-2.5 gap-0.5 cursor-pointer ${
-            activeTab === 'checklist' ? 'text-blue-700 font-bold' : ''
+            activeTab === 'checklist' ? 'text-blue-800 font-extrabold' : ''
           }`}
         >
-          <LayoutList className="w-4 h-4" />
+          <LayoutList className="w-5 h-5" />
           <span>सर्व ({stats.totalPoints})</span>
         </button>
 
@@ -1634,19 +1951,19 @@ export default function App() {
             setStatusFilter('pending');
           }}
           className={`flex flex-col items-center justify-center py-2.5 gap-0.5 cursor-pointer ${
-            activeTab === 'pending' ? 'text-amber-800 font-bold' : ''
+            activeTab === 'pending' ? 'text-amber-900 font-extrabold' : ''
           }`}
         >
-          <AlertCircle className="w-4 h-4" />
+          <AlertCircle className="w-5 h-5" />
           <span>राहिलेले ({stats.pendingPoints})</span>
         </button>
 
         <button
           type="button"
           onClick={() => setIsMobileRecordsDrawerOpen(true)}
-          className="flex flex-col items-center justify-center py-2.5 gap-0.5 text-slate-700 cursor-pointer"
+          className="flex flex-col items-center justify-center py-2.5 gap-0.5 text-slate-800 cursor-pointer"
         >
-          <Filter className="w-4 h-4" />
+          <Filter className="w-5 h-5" />
           <span>रेकॉर्ड्स (54)</span>
         </button>
 
@@ -1654,10 +1971,10 @@ export default function App() {
           type="button"
           onClick={() => setActiveTab('misal-cover')}
           className={`flex flex-col items-center justify-center py-2.5 gap-0.5 cursor-pointer ${
-            activeTab === 'misal-cover' ? 'text-blue-700 font-bold' : ''
+            activeTab === 'misal-cover' ? 'text-blue-800 font-extrabold' : ''
           }`}
         >
-          <FileText className="w-4 h-4" />
+          <FileText className="w-5 h-5" />
           <span>मिसल २०२६</span>
         </button>
       </nav>

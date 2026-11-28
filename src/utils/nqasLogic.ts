@@ -29,15 +29,19 @@ export interface NqasProgressStats {
 
 export function isPointCompleted(
   pointId: string,
-  filesByPoint: Record<string, EvidenceFile[]>
+  filesByPoint: Record<string, EvidenceFile[]>,
+  pointNotes?: Record<string, string>
 ): boolean {
   const files = filesByPoint[pointId];
-  return Array.isArray(files) && files.length > 0;
+  const hasFile = Array.isArray(files) && files.length > 0;
+  const hasNote = Boolean(pointNotes && pointNotes[pointId] && pointNotes[pointId].trim().length > 0);
+  return hasFile || hasNote;
 }
 
 export function computeNqasStats(
   records: NqasMisalRecord[],
-  filesByPoint: Record<string, EvidenceFile[]>
+  filesByPoint: Record<string, EvidenceFile[]>,
+  pointNotes?: Record<string, string>
 ): NqasProgressStats {
   const allPoints = records.flatMap((r) => r.points);
   const totalPoints = allPoints.length;
@@ -46,9 +50,9 @@ export function computeNqasStats(
 
   for (const pt of allPoints) {
     const files = filesByPoint[pt.id] || [];
-    if (files.length > 0) {
+    totalFilesUploaded += files.length;
+    if (isPointCompleted(pt.id, filesByPoint, pointNotes)) {
       completedPoints += 1;
-      totalFilesUploaded += files.length;
     }
   }
 
@@ -59,7 +63,7 @@ export function computeNqasStats(
   const byArea = AREAS_OF_CONCERN.map((area) => {
     const areaPoints = allPoints.filter((p) => p.areaCode === area.code);
     const areaCompleted = areaPoints.filter((p) =>
-      isPointCompleted(p.id, filesByPoint)
+      isPointCompleted(p.id, filesByPoint, pointNotes)
     ).length;
     const areaTotal = areaPoints.length;
     const areaPending = areaTotal - areaCompleted;
@@ -89,18 +93,22 @@ export interface FilterPointsParams {
   points?: NqasReferencePoint[];
   areaCode?: string; // 'ALL' or 'A'..'H'
   recordNo?: string; // 'ALL' or e.g. 'ME A4.1'
+  subPointId?: string; // 'ALL' or e.g. 'ME_A4.1_1'
   status?: PointStatusFilter;
   searchQuery?: string;
   filesByPoint: Record<string, EvidenceFile[]>;
+  pointNotes?: Record<string, string>;
 }
 
 export function filterNqasPoints({
   points = ALL_NQAS_POINTS,
   areaCode = 'ALL',
   recordNo = 'ALL',
+  subPointId = 'ALL',
   status = 'all',
   searchQuery = '',
   filesByPoint,
+  pointNotes,
 }: FilterPointsParams): NqasReferencePoint[] {
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -111,7 +119,10 @@ export function filterNqasPoints({
     if (recordNo !== 'ALL' && pt.recordNo !== recordNo) {
       return false;
     }
-    const completed = isPointCompleted(pt.id, filesByPoint);
+    if (subPointId !== 'ALL' && pt.id !== subPointId) {
+      return false;
+    }
+    const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
     if (status === 'completed' && !completed) {
       return false;
     }
@@ -119,7 +130,8 @@ export function filterNqasPoints({
       return false;
     }
     if (normalizedQuery) {
-      const hay = `${pt.recordNo} ${pt.rrNo} ${pt.description} ${pt.marathiCheckpoint} ${pt.meansOfVerification} ${pt.marathiMeansOfVerification} ${pt.assessmentMethod} ${pt.marathiAssessmentMethod} ${pt.measurableElement} ${pt.marathiMeasurableElement} ${pt.areaOfConcern} ${pt.srNo}`.toLowerCase();
+      const noteText = pointNotes?.[pt.id] || '';
+      const hay = `${pt.recordNo} ${pt.rrNo} ${pt.description} ${pt.marathiCheckpoint} ${pt.meansOfVerification} ${pt.marathiMeansOfVerification} ${pt.assessmentMethod} ${pt.marathiAssessmentMethod} ${pt.measurableElement} ${pt.marathiMeasurableElement} ${pt.areaOfConcern} ${pt.srNo} ${noteText}`.toLowerCase();
       if (!hay.includes(normalizedQuery)) {
         return false;
       }
@@ -130,11 +142,12 @@ export function filterNqasPoints({
 
 export function getRecordProgress(
   record: NqasMisalRecord,
-  filesByPoint: Record<string, EvidenceFile[]>
+  filesByPoint: Record<string, EvidenceFile[]>,
+  pointNotes?: Record<string, string>
 ): { total: number; completed: number; pending: number; percentage: number } {
   const total = record.points.length;
   const completed = record.points.filter((pt) =>
-    isPointCompleted(pt.id, filesByPoint)
+    isPointCompleted(pt.id, filesByPoint, pointNotes)
   ).length;
   const pending = total - completed;
   const percentage = total > 0 ? Math.round((completed / total) * 100) : 0;

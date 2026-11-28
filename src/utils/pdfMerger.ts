@@ -709,3 +709,212 @@ export async function buildCombinedPdfForRecord(
     fileCount: totalFilesMerged,
   };
 }
+
+export interface ContinuousEvidencePage {
+  id: string;
+  pageNumberInCombined: number; // 2, 3, 4... (Page 1 is Misal Cover 2026)
+  file: EvidenceFile;
+  point: NqasReferencePoint;
+  isPdf: boolean;
+  pageNumberInFile: number; // 1..totalPagesInFile
+  totalPagesInFile: number;
+  renderedImageUrl: string | null; // High-resolution PNG data URL of this PDF page or photo
+  singlePagePdfUrl: string | null; // Blob URL for this individual PDF page
+  fullFilePdfUrl: string | null; // Blob URL for the complete source PDF
+}
+
+interface PdfJsViewport {
+  width: number;
+  height: number;
+}
+
+interface PdfJsPage {
+  getViewport: (opts: { scale: number }) => PdfJsViewport;
+  render: (opts: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: PdfJsViewport;
+  }) => { promise: Promise<void> };
+}
+
+interface PdfJsDocument {
+  numPages: number;
+  getPage: (pageNumber: number) => Promise<PdfJsPage>;
+}
+
+interface PdfJsLib {
+  GlobalWorkerOptions: { workerSrc: string };
+  getDocument: (src: { data: Uint8Array }) => { promise: Promise<PdfJsDocument> };
+}
+
+let pdfJsLoadPromise: Promise<PdfJsLib | null> | null = null;
+
+function loadPdfJsLib(): Promise<PdfJsLib | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const win = window as unknown as { pdfjsLib?: PdfJsLib };
+  if (win.pdfjsLib) {
+    return Promise.resolve(win.pdfjsLib);
+  }
+  if (pdfJsLoadPromise) {
+    return pdfJsLoadPromise;
+  }
+  pdfJsLoadPromise = new Promise<PdfJsLib | null>((resolve) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+    script.async = true;
+    script.onload = () => {
+      if (win.pdfjsLib) {
+        win.pdfjsLib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        resolve(win.pdfjsLib);
+      } else {
+        resolve(null);
+      }
+    };
+    script.onerror = () => resolve(null);
+    document.head.appendChild(script);
+  });
+  return pdfJsLoadPromise;
+}
+
+/**
+ * Renders every page of a PDF binary into high-resolution PNG Data URLs so that
+ * original PDF pages open continuously inline on both PC and Mobile without downloading.
+ */
+export async function renderPdfBytesToPageImages(
+  rawBytes: Uint8Array
+): Promise<string[]> {
+  try {
+    const pdfjsLib = await loadPdfJsLib();
+    if (!pdfjsLib) return [];
+
+    // Clone Uint8Array so PDF.js worker transfer doesn't detach rawBytes.buffer
+    const clonedBytes = new Uint8Array(rawBytes.byteLength);
+    clonedBytes.set(rawBytes);
+
+    const pdfDoc = await pdfjsLib.getDocument({ data: clonedBytes }).promise;
+    const pageImages: string[] = [];
+
+    for (let pageNo = 1; pageNo <= pdfDoc.numPages; pageNo++) {
+      const page = await pdfDoc.getPage(pageNo);
+      const viewport = page.getViewport({ scale: 1.8 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({
+        canvasContext: ctx,
+        viewport,
+      }).promise;
+
+      pageImages.push(canvas.toDataURL('image/png'));
+    }
+
+    return pageImages;
+  } catch (err) {
+    console.warn('PDF.js page image render fallback:', err);
+    return [];
+  }
+}
+
+/**
+ * Expands all uploaded evidence files (Photos and multi-page PDFs) into a continuous sequence
+ * of inline page sheets so original PDF pages open directly in the Combined File stream.
+ */
+export async function expandEvidenceFilesIntoContinuousPages(
+  items: Array<{ file: EvidenceFile; point: NqasReferencePoint }>
+): Promise<ContinuousEvidencePage[]> {
+  const continuousPages: ContinuousEvidencePage[] = [];
+  let nextCombinedPageNo = 2; // Page 1 is always Misal Cover 2026
+
+  for (const { file, point } of items) {
+    const isPdf =
+      file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
+    if (!isPdf) {
+      continuousPages.push({
+        id: `${file.id}_page_1`,
+        pageNumberInCombined: nextCombinedPageNo++,
+        file,
+        point,
+        isPdf: false,
+        pageNumberInFile: 1,
+        totalPagesInFile: 1,
+        renderedImageUrl: file.dataUrl,
+        singlePagePdfUrl: null,
+        fullFilePdfUrl: null,
+      });
+      continue;
+    }
+
+    try {
+      const rawBytes = await resolveEvidenceFileBytes(file);
+      const fullPdfBlob = new Blob([new Uint8Array(rawBytes)], {
+        type: 'application/pdf',
+      });
+      const fullFilePdfUrl = URL.createObjectURL(fullPdfBlob);
+
+      const [renderedImages, srcDoc] = await Promise.all([
+        renderPdfBytesToPageImages(rawBytes),
+        PDFDocument.load(rawBytes, { ignoreEncryption: true }),
+      ]);
+
+      const totalPages = Math.max(1, srcDoc.getPageCount(), renderedImages.length);
+
+      for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+        let singlePagePdfUrl: string | null = null;
+        if (pageIdx < srcDoc.getPageCount()) {
+          try {
+            const singleDoc = await PDFDocument.create();
+            const [copiedPage] = await singleDoc.copyPages(srcDoc, [pageIdx]);
+            singleDoc.addPage(copiedPage);
+            const singleBytes = await singleDoc.save();
+            singlePagePdfUrl = URL.createObjectURL(
+              new Blob([new Uint8Array(singleBytes)], { type: 'application/pdf' })
+            );
+          } catch {
+            singlePagePdfUrl = fullFilePdfUrl;
+          }
+        } else {
+          singlePagePdfUrl = fullFilePdfUrl;
+        }
+
+        continuousPages.push({
+          id: `${file.id}_page_${pageIdx + 1}`,
+          pageNumberInCombined: nextCombinedPageNo++,
+          file,
+          point,
+          isPdf: true,
+          pageNumberInFile: pageIdx + 1,
+          totalPagesInFile: totalPages,
+          renderedImageUrl: renderedImages[pageIdx] || null,
+          singlePagePdfUrl,
+          fullFilePdfUrl,
+        });
+      }
+    } catch (err) {
+      console.warn('Fallback inline PDF page for', file.name, err);
+      continuousPages.push({
+        id: `${file.id}_page_1`,
+        pageNumberInCombined: nextCombinedPageNo++,
+        file,
+        point,
+        isPdf: true,
+        pageNumberInFile: 1,
+        totalPagesInFile: 1,
+        renderedImageUrl: null,
+        singlePagePdfUrl: file.dataUrl,
+        fullFilePdfUrl: file.dataUrl,
+      });
+    }
+  }
+
+  return continuousPages;
+}
+

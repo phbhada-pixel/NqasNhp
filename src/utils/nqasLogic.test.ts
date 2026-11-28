@@ -240,3 +240,88 @@ test('All 54 ME records and 279 points have explicit Marathi Checkpoints, Assess
   assert.ok(sputumMarathiPoints.length >= 5);
 });
 
+test('expandEvidenceFilesIntoContinuousPages opens multi-page PDFs and expands all pages continuously alongside photos', async () => {
+  const { PDFDocument } = await import('pdf-lib');
+  const { expandEvidenceFilesIntoContinuousPages } = await import('./pdfMerger');
+
+  // Create a real 3-page PDF in memory
+  const doc = await PDFDocument.create();
+  doc.addPage([595, 842]);
+  doc.addPage([595, 842]);
+  doc.addPage([595, 842]);
+  const bytes = await doc.save();
+  const base64 = Buffer.from(bytes).toString('base64');
+  const multiPagePdfDataUrl = `data:application/pdf;base64,${base64}`;
+
+  const pt = ALL_NQAS_POINTS[0];
+  const pdfFile: EvidenceFile = {
+    id: 'test_pdf_3pages',
+    pointId: pt.id,
+    name: 'NVBDCP_Register_3Pages.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: bytes.byteLength,
+    dataUrl: multiPagePdfDataUrl,
+    uploadedAt: '2026-04-02T10:00:00Z',
+    storageLocation: 'cloud-drive',
+  };
+  const photoFile: EvidenceFile = {
+    id: 'test_photo_1',
+    pointId: pt.id,
+    name: 'Field_Photo.png',
+    mimeType: 'image/png',
+    sizeBytes: 1200,
+    dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    uploadedAt: '2026-04-02T10:01:00Z',
+    storageLocation: 'cloud-drive',
+  };
+
+  const expanded = await expandEvidenceFilesIntoContinuousPages([
+    { file: pdfFile, point: pt },
+    { file: photoFile, point: pt },
+  ]);
+
+  // 3 pages from the PDF + 1 page from the photo = 4 continuous evidence pages (Combined pages 2, 3, 4, 5)
+  assert.equal(expanded.length, 4);
+  assert.equal(expanded[0].pageNumberInCombined, 2);
+  assert.equal(expanded[0].isPdf, true);
+  assert.equal(expanded[0].pageNumberInFile, 1);
+  assert.equal(expanded[0].totalPagesInFile, 3);
+
+  assert.equal(expanded[1].pageNumberInCombined, 3);
+  assert.equal(expanded[1].pageNumberInFile, 2);
+  assert.equal(expanded[1].totalPagesInFile, 3);
+
+  assert.equal(expanded[2].pageNumberInCombined, 4);
+  assert.equal(expanded[2].pageNumberInFile, 3);
+  assert.equal(expanded[2].totalPagesInFile, 3);
+
+  assert.equal(expanded[3].pageNumberInCombined, 5);
+  assert.equal(expanded[3].isPdf, false);
+  assert.equal(expanded[3].pageNumberInFile, 1);
+});
+
+test('filterNqasPoints supports subPointId cascade filtering and pointNotes mark points as completed', () => {
+  const pointNotes = { 'ME_A4.1_2': 'MF-2 रजिस्टर २०२६ पूर्ण' };
+  const singleSub = filterNqasPoints({
+    areaCode: 'A',
+    recordNo: 'ME A4.1',
+    subPointId: 'ME_A4.1_2',
+    filesByPoint: {},
+    pointNotes,
+  });
+  assert.equal(singleSub.length, 1);
+  assert.equal(singleSub[0].rrNo, 'RR-002');
+
+  const stats = computeNqasStats(NQAS_RECORDS_2026, {}, pointNotes);
+  assert.equal(stats.completedPoints, 1);
+  assert.equal(stats.pendingPoints, 278);
+
+  const completedOnly = filterNqasPoints({
+    status: 'completed',
+    filesByPoint: {},
+    pointNotes,
+  });
+  assert.equal(completedOnly.length, 1);
+  assert.equal(completedOnly[0].id, 'ME_A4.1_2');
+});
+

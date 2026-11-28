@@ -8,6 +8,10 @@ const HARDCODED_APPS_SCRIPT_URL =
 
 const POINTER_FILE = path.resolve(process.cwd(), '.drive-manifest-pointer.json');
 const INITIAL_DRIVE_MANIFEST_FILE_ID = '12FgkCfshpODdtZfSYCDabBakRH2gwXBb';
+const memoryFileBufferCache = new Map<
+  string,
+  { buffer: Buffer; mimeType: string; fileName: string }
+>();
 
 export interface DriveSyncedFileMeta {
   id: string;
@@ -27,6 +31,8 @@ export interface DriveManifestState {
   version: number;
   updatedAt: string;
   filesByPoint: Record<string, DriveSyncedFileMeta[]>;
+  deletedFileIds?: string[];
+  pointNotes?: Record<string, string>;
   recordsMeta: Record<
     string,
     {
@@ -39,25 +45,50 @@ export interface DriveManifestState {
   >;
 }
 
-function getLatestManifestFileId(): string {
+function readPointerDiskData(): {
+  manifestFileId: string;
+  cachedState: DriveManifestState | null;
+} {
   try {
     if (fs.existsSync(POINTER_FILE)) {
       const raw = JSON.parse(fs.readFileSync(POINTER_FILE, 'utf-8'));
-      if (raw && typeof raw.manifestFileId === 'string' && raw.manifestFileId.length > 5) {
-        return raw.manifestFileId;
-      }
+      const manifestFileId =
+        raw && typeof raw.manifestFileId === 'string' && raw.manifestFileId.length > 5
+          ? raw.manifestFileId
+          : INITIAL_DRIVE_MANIFEST_FILE_ID;
+      const cachedState =
+        raw && raw.cachedState && typeof raw.cachedState === 'object'
+          ? (raw.cachedState as DriveManifestState)
+          : null;
+      return { manifestFileId, cachedState };
     }
   } catch {
     // ignore pointer read errors
   }
-  return INITIAL_DRIVE_MANIFEST_FILE_ID;
+  return { manifestFileId: INITIAL_DRIVE_MANIFEST_FILE_ID, cachedState: null };
 }
 
-function setLatestManifestFileId(manifestFileId: string): void {
+const initialDisk = readPointerDiskData();
+let currentManifestFileId: string = initialDisk.manifestFileId;
+let authoritativeServerState: DriveManifestState = initialDisk.cachedState || {
+  version: 1,
+  updatedAt: new Date().toISOString(),
+  filesByPoint: {},
+  deletedFileIds: [],
+  pointNotes: {},
+  recordsMeta: {},
+};
+
+function persistAuthoritativeStateToDisk(): void {
   try {
+    authoritativeServerState.updatedAt = new Date().toISOString();
     fs.writeFileSync(
       POINTER_FILE,
-      JSON.stringify({ manifestFileId, updatedAt: new Date().toISOString() }),
+      JSON.stringify({
+        manifestFileId: currentManifestFileId,
+        updatedAt: authoritativeServerState.updatedAt,
+        cachedState: authoritativeServerState,
+      }),
       'utf-8'
     );
   } catch {
@@ -65,116 +96,119 @@ function setLatestManifestFileId(manifestFileId: string): void {
   }
 }
 
-async function fetchManifestFromGoogleDrive(): Promise<DriveManifestState> {
-  const emptyState: DriveManifestState = {
+function mergeManifestStates(
+  base: DriveManifestState,
+  incoming: Partial<DriveManifestState> | null
+): DriveManifestState {
+  if (!incoming) return base;
+  const deletedSet = new Set<string>([
+    ...(base.deletedFileIds || []),
+    ...(incoming.deletedFileIds || []),
+  ]);
+
+  const mergedFiles: Record<string, DriveSyncedFileMeta[]> = {};
+  const allPointIds = new Set<string>([
+    ...Object.keys(base.filesByPoint || {}),
+    ...Object.keys(incoming.filesByPoint || {}),
+  ]);
+
+  for (const pointId of allPointIds) {
+    const existingList = (base.filesByPoint || {})[pointId] || [];
+    const incomingList = (incoming.filesByPoint || {})[pointId] || [];
+    const byId = new Map<string, DriveSyncedFileMeta>();
+    for (const f of incomingList) {
+      const fid = f.driveFileId || f.id;
+      if (!deletedSet.has(fid)) byId.set(fid, f);
+    }
+    for (const f of existingList) {
+      const fid = f.driveFileId || f.id;
+      if (!deletedSet.has(fid)) byId.set(fid, f);
+    }
+    if (byId.size > 0) {
+      mergedFiles[pointId] = Array.from(byId.values());
+    }
+  }
+
+  return {
     version: 1,
     updatedAt: new Date().toISOString(),
-    filesByPoint: {},
-    recordsMeta: {},
+    filesByPoint: mergedFiles,
+    deletedFileIds: Array.from(deletedSet),
+    pointNotes: {
+      ...(incoming.pointNotes || {}),
+      ...(base.pointNotes || {}),
+    },
+    recordsMeta: {
+      ...(incoming.recordsMeta || {}),
+      ...(base.recordsMeta || {}),
+    },
   };
+}
 
-  // 1. Check if Apps Script doGet directly returns a files array or manifest
+let isSyncingManifestToDrive = false;
+let pendingManifestSync = false;
+
+async function syncManifestToGoogleDriveInBackground(): Promise<void> {
+  if (isSyncingManifestToDrive) {
+    pendingManifestSync = true;
+    return;
+  }
+  isSyncingManifestToDrive = true;
   try {
-    const scriptRes = await fetch(`${HARDCODED_APPS_SCRIPT_URL}?action=listNqasFiles`, {
-      method: 'GET',
-      redirect: 'follow',
-    });
-    if (scriptRes.ok) {
-      const scriptJson = (await scriptRes.json()) as Record<string, unknown>;
-      if (
-        scriptJson &&
-        scriptJson.manifest &&
-        typeof scriptJson.manifest === 'object'
-      ) {
-        const m = scriptJson.manifest as Partial<DriveManifestState>;
-        return {
-          version: 1,
-          updatedAt: m.updatedAt || new Date().toISOString(),
-          filesByPoint: m.filesByPoint || {},
-          recordsMeta: m.recordsMeta || {},
-        };
+    do {
+      pendingManifestSync = false;
+      const snapshot: DriveManifestState = JSON.parse(
+        JSON.stringify(authoritativeServerState)
+      );
+      const base64Data = Buffer.from(JSON.stringify(snapshot), 'utf-8').toString('base64');
+      const res = await fetch(HARDCODED_APPS_SCRIPT_URL, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        body: JSON.stringify({
+          action: 'uploadNqasFile',
+          recordNo: 'NQAS_2026_SYNC_INDEX',
+          rrNo: 'INDEX',
+          fileName: '_NQAS_2026_DRIVE_MANIFEST.json',
+          mimeType: 'application/json',
+          base64Data,
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as Record<string, unknown>;
+        if (json && json.ok && typeof json.fileId === 'string' && json.fileId.length > 5) {
+          currentManifestFileId = json.fileId;
+          persistAuthoritativeStateToDisk();
+        }
       }
-    }
+    } while (pendingManifestSync);
   } catch {
-    // proceed to Drive manifest file download
+    // ignore background manifest upload errors
+  } finally {
+    isSyncingManifestToDrive = false;
   }
+}
 
-  // 2. Fetch live _NQAS_2026_DRIVE_MANIFEST.json directly from Google Drive
-  const manifestFileId = getLatestManifestFileId();
-  if (!manifestFileId) {
-    return emptyState;
-  }
-
+async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): Promise<void> {
+  const targetId =
+    preferredManifestId && preferredManifestId.length > 5
+      ? preferredManifestId
+      : currentManifestFileId;
+  if (!targetId) return;
   try {
     const driveUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
-      manifestFileId
+      targetId
     )}`;
     const res = await fetch(driveUrl, { redirect: 'follow' });
-    if (!res.ok) {
-      return emptyState;
-    }
+    if (!res.ok) return;
     const text = await res.text();
     const parsed = JSON.parse(text) as Partial<DriveManifestState>;
-    return {
-      version: 1,
-      updatedAt: parsed.updatedAt || new Date().toISOString(),
-      filesByPoint: parsed.filesByPoint || {},
-      recordsMeta: parsed.recordsMeta || {},
-    };
+    authoritativeServerState = mergeManifestStates(authoritativeServerState, parsed);
+    persistAuthoritativeStateToDisk();
   } catch {
-    return emptyState;
-  }
-}
-
-async function saveManifestToGoogleDrive(state: DriveManifestState): Promise<string | null> {
-  const payload: DriveManifestState = {
-    ...state,
-    version: 1,
-    updatedAt: new Date().toISOString(),
-  };
-  const base64Data = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64');
-
-  const res = await fetch(HARDCODED_APPS_SCRIPT_URL, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: JSON.stringify({
-      action: 'uploadNqasFile',
-      recordNo: 'NQAS_2026_SYNC_INDEX',
-      rrNo: 'INDEX',
-      fileName: '_NQAS_2026_DRIVE_MANIFEST.json',
-      mimeType: 'application/json',
-      base64Data,
-    }),
-  });
-
-  if (!res.ok) {
-    return null;
-  }
-
-  const json = (await res.json()) as Record<string, unknown>;
-  if (json && json.ok && typeof json.fileId === 'string' && json.fileId.length > 5) {
-    setLatestManifestFileId(json.fileId);
-    return json.fileId;
-  }
-  return null;
-}
-
-async function verifyDriveFileExists(driveFileId: string): Promise<boolean> {
-  if (!driveFileId) return false;
-  try {
-    const res = await fetch(
-      `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveFileId)}`,
-      {
-        method: 'HEAD',
-        redirect: 'follow',
-      }
-    );
-    return res.status === 200;
-  } catch {
-    return true;
+    // ignore remote hydration errors
   }
 }
 
@@ -184,31 +218,32 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
-  // GET /api/drive/state -> Directly syncs all uploaded NQAS 2026 files and record metadata from Google Drive
+  let hasHydratedRemote = false;
+
+  // GET /api/drive/state -> Directly syncs all uploaded NQAS 2026 files, point notes, and record metadata
   app.get('/api/drive/state', async (req, res) => {
     try {
-      const verifyFiles = req.query.verify === 'true';
-      const manifest = await fetchManifestFromGoogleDrive();
+      const preferredManifestId =
+        typeof req.query.manifestFileId === 'string' ? req.query.manifestFileId : undefined;
 
+      if (!hasHydratedRemote || (preferredManifestId && preferredManifestId !== currentManifestFileId)) {
+        await hydrateFromRemoteGoogleDriveOnce(preferredManifestId);
+        hasHydratedRemote = true;
+      }
+
+      const deletedSet = new Set<string>(authoritativeServerState.deletedFileIds || []);
       const hydratedFilesByPoint: Record<
         string,
         Array<DriveSyncedFileMeta & { dataUrl: string }>
       > = {};
-      let manifestChanged = false;
 
-      const pointIds = Object.keys(manifest.filesByPoint || {});
+      const pointIds = Object.keys(authoritativeServerState.filesByPoint || {});
       for (const pointId of pointIds) {
-        const list = manifest.filesByPoint[pointId] || [];
+        const list = authoritativeServerState.filesByPoint[pointId] || [];
         const validItems: Array<DriveSyncedFileMeta & { dataUrl: string }> = [];
         for (const item of list) {
           const fileId = item.driveFileId || item.id;
-          if (verifyFiles && fileId) {
-            const exists = await verifyDriveFileExists(fileId);
-            if (!exists) {
-              manifestChanged = true;
-              continue;
-            }
-          }
+          if (!fileId || deletedSet.has(fileId)) continue;
           validItems.push({
             ...item,
             id: fileId,
@@ -226,25 +261,14 @@ async function startServer() {
         }
       }
 
-      if (manifestChanged) {
-        const cleanedFilesByPoint: Record<string, DriveSyncedFileMeta[]> = {};
-        for (const pid of Object.keys(hydratedFilesByPoint)) {
-          cleanedFilesByPoint[pid] = hydratedFilesByPoint[pid].map(
-            ({ dataUrl: _omit, ...rest }) => rest
-          );
-        }
-        await saveManifestToGoogleDrive({
-          ...manifest,
-          filesByPoint: cleanedFilesByPoint,
-        });
-      }
-
       res.setHeader('Cache-Control', 'no-store');
       res.json({
         ok: true,
-        updatedAt: manifest.updatedAt,
+        manifestFileId: currentManifestFileId,
+        updatedAt: authoritativeServerState.updatedAt,
         filesByPoint: hydratedFilesByPoint,
-        recordsMeta: manifest.recordsMeta || {},
+        recordsMeta: authoritativeServerState.recordsMeta || {},
+        pointNotes: authoritativeServerState.pointNotes || {},
       });
     } catch (err) {
       res.status(500).json({
@@ -314,6 +338,15 @@ async function startServer() {
       }
 
       const driveFileId = uploadJson.fileId;
+      try {
+        memoryFileBufferCache.set(driveFileId, {
+          buffer: Buffer.from(base64Data, 'base64'),
+          mimeType: mimeType || 'application/pdf',
+          fileName,
+        });
+      } catch {
+        // ignore cache error
+      }
       const newMeta: DriveSyncedFileMeta = {
         id: driveFileId,
         driveFileId,
@@ -329,11 +362,17 @@ async function startServer() {
           typeof uploadJson.viewUrl === 'string' ? uploadJson.viewUrl : undefined,
       };
 
-      const manifest = await fetchManifestFromGoogleDrive();
-      const existingForPoint = manifest.filesByPoint[pointId] || [];
-      manifest.filesByPoint[pointId] = [...existingForPoint, newMeta];
+      authoritativeServerState.filesByPoint = authoritativeServerState.filesByPoint || {};
+      const existingForPoint = (authoritativeServerState.filesByPoint[pointId] || []).filter(
+        (f) => f.id !== driveFileId && f.driveFileId !== driveFileId
+      );
+      authoritativeServerState.filesByPoint[pointId] = [...existingForPoint, newMeta];
+      authoritativeServerState.deletedFileIds = (
+        authoritativeServerState.deletedFileIds || []
+      ).filter((id) => id !== driveFileId);
 
-      await saveManifestToGoogleDrive(manifest);
+      persistAuthoritativeStateToDisk();
+      void syncManifestToGoogleDriveInBackground();
 
       res.json({
         ok: true,
@@ -354,31 +393,40 @@ async function startServer() {
     }
   });
 
-  // GET /api/drive/file/:fileId -> Streams PDF or Photo directly from Google Drive
+  // GET /api/drive/file/:fileId -> Streams PDF or Photo directly from Google Drive (or instant memory cache)
   app.get('/api/drive/file/:fileId', async (req, res) => {
     try {
       const { fileId } = req.params;
+      const cached = memoryFileBufferCache.get(fileId);
       const mimeType =
         (typeof req.query.mimeType === 'string' && req.query.mimeType) ||
+        cached?.mimeType ||
         'application/octet-stream';
       const fileName =
-        (typeof req.query.name === 'string' && req.query.name) || `${fileId}`;
+        (typeof req.query.name === 'string' && req.query.name) ||
+        cached?.fileName ||
+        `${fileId}`;
 
-      const driveDownloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
-        fileId
-      )}`;
-      const driveRes = await fetch(driveDownloadUrl, { redirect: 'follow' });
+      let buffer: Buffer | null = cached ? cached.buffer : null;
 
-      if (!driveRes.ok) {
-        res.status(driveRes.status).json({
-          ok: false,
-          error: `Could not fetch file ${fileId} from Google Drive (${driveRes.status})`,
-        });
-        return;
+      if (!buffer) {
+        const driveDownloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(
+          fileId
+        )}`;
+        const driveRes = await fetch(driveDownloadUrl, { redirect: 'follow' });
+
+        if (!driveRes.ok) {
+          res.status(driveRes.status).json({
+            ok: false,
+            error: `Could not fetch file ${fileId} from Google Drive (${driveRes.status})`,
+          });
+          return;
+        }
+
+        const arrayBuf = await driveRes.arrayBuffer();
+        buffer = Buffer.from(arrayBuf);
+        memoryFileBufferCache.set(fileId, { buffer, mimeType, fileName });
       }
-
-      const arrayBuf = await driveRes.arrayBuffer();
-      const buffer = Buffer.from(arrayBuf);
 
       if (req.query.format === 'dataUrl') {
         const base64 = buffer.toString('base64');
@@ -423,27 +471,62 @@ async function startServer() {
         }),
       }).catch(() => {});
 
-      const manifest = await fetchManifestFromGoogleDrive();
-      if (pointId && manifest.filesByPoint[pointId]) {
-        manifest.filesByPoint[pointId] = manifest.filesByPoint[pointId].filter(
-          (f) => f.id !== fileId && f.driveFileId !== fileId
-        );
-        if (manifest.filesByPoint[pointId].length === 0) {
-          delete manifest.filesByPoint[pointId];
+      authoritativeServerState.filesByPoint = authoritativeServerState.filesByPoint || {};
+      if (pointId && authoritativeServerState.filesByPoint[pointId]) {
+        authoritativeServerState.filesByPoint[pointId] = authoritativeServerState.filesByPoint[
+          pointId
+        ].filter((f) => f.id !== fileId && f.driveFileId !== fileId);
+        if (authoritativeServerState.filesByPoint[pointId].length === 0) {
+          delete authoritativeServerState.filesByPoint[pointId];
         }
       } else {
-        for (const pid of Object.keys(manifest.filesByPoint)) {
-          manifest.filesByPoint[pid] = (manifest.filesByPoint[pid] || []).filter(
-            (f) => f.id !== fileId && f.driveFileId !== fileId
-          );
-          if (manifest.filesByPoint[pid].length === 0) {
-            delete manifest.filesByPoint[pid];
+        for (const pid of Object.keys(authoritativeServerState.filesByPoint)) {
+          authoritativeServerState.filesByPoint[pid] = (
+            authoritativeServerState.filesByPoint[pid] || []
+          ).filter((f) => f.id !== fileId && f.driveFileId !== fileId);
+          if (authoritativeServerState.filesByPoint[pid].length === 0) {
+            delete authoritativeServerState.filesByPoint[pid];
           }
         }
       }
+      const deletedSet = new Set<string>(authoritativeServerState.deletedFileIds || []);
+      deletedSet.add(fileId);
+      authoritativeServerState.deletedFileIds = Array.from(deletedSet);
 
-      await saveManifestToGoogleDrive(manifest);
+      persistAuthoritativeStateToDisk();
+      void syncManifestToGoogleDriveInBackground();
+
       res.json({ ok: true, deletedFileId: fileId });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // POST /api/drive/point-note -> Syncs per-point data entry / observation note directly to Google Drive
+  app.post('/api/drive/point-note', async (req, res) => {
+    try {
+      const { pointId, note } = req.body as {
+        pointId: string;
+        note: string;
+      };
+      if (!pointId) {
+        res.status(400).json({ ok: false, error: 'Missing pointId' });
+        return;
+      }
+      authoritativeServerState.pointNotes = authoritativeServerState.pointNotes || {};
+      const trimmed = (note || '').trim();
+      if (trimmed) {
+        authoritativeServerState.pointNotes[pointId] = trimmed;
+      } else {
+        delete authoritativeServerState.pointNotes[pointId];
+      }
+      persistAuthoritativeStateToDisk();
+      void syncManifestToGoogleDriveInBackground();
+
+      res.json({ ok: true, pointNotes: authoritativeServerState.pointNotes });
     } catch (err) {
       res.status(500).json({
         ok: false,
@@ -471,15 +554,16 @@ async function startServer() {
         return;
       }
 
-      const manifest = await fetchManifestFromGoogleDrive();
-      manifest.recordsMeta = manifest.recordsMeta || {};
-      manifest.recordsMeta[recordNo] = {
-        ...(manifest.recordsMeta[recordNo] || {}),
+      authoritativeServerState.recordsMeta = authoritativeServerState.recordsMeta || {};
+      authoritativeServerState.recordsMeta[recordNo] = {
+        ...(authoritativeServerState.recordsMeta[recordNo] || {}),
         ...updates,
       };
 
-      await saveManifestToGoogleDrive(manifest);
-      res.json({ ok: true, recordsMeta: manifest.recordsMeta });
+      persistAuthoritativeStateToDisk();
+      void syncManifestToGoogleDriveInBackground();
+
+      res.json({ ok: true, recordsMeta: authoritativeServerState.recordsMeta });
     } catch (err) {
       res.status(500).json({
         ok: false,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Download,
@@ -9,7 +9,11 @@ import {
   Printer,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord } from '../data/nqasData';
-import { buildCombinedPdfForRecord } from '../utils/pdfMerger';
+import {
+  ContinuousEvidencePage,
+  buildCombinedPdfForRecord,
+  expandEvidenceFilesIntoContinuousPages,
+} from '../utils/pdfMerger';
 import {
   DEFAULT_HARDCODED_APPS_SCRIPT_URL,
   uploadToGoogleDriveDirect,
@@ -33,25 +37,58 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [fileCount, setFileCount] = useState(0);
+  const [continuousPages, setContinuousPages] = useState<ContinuousEvidencePage[]>([]);
+
+  const targetPoints = useMemo(() => {
+    if (!record) return [];
+    return onlyPointId
+      ? record.points.filter((p) => p.id === onlyPointId)
+      : record.points;
+  }, [record, onlyPointId]);
+
+  const allIncludedFiles = useMemo(() => {
+    return targetPoints.flatMap((pt) =>
+      (filesByPoint[pt.id] || []).map((f) => ({ file: f, point: pt }))
+    );
+  }, [targetPoints, filesByPoint]);
 
   useEffect(() => {
     let active = true;
     let currentUrl: string | null = null;
+    const createdPageUrls: string[] = [];
 
     async function generate() {
       if (!record) return;
       setLoading(true);
       try {
-        const res = await buildCombinedPdfForRecord(record, filesByPoint, onlyPointId);
+        const [mergedRes, expandedPages] = await Promise.all([
+          buildCombinedPdfForRecord(record, filesByPoint, onlyPointId),
+          expandEvidenceFilesIntoContinuousPages(allIncludedFiles),
+        ]);
+
+        for (const p of expandedPages) {
+          if (p.singlePagePdfUrl && p.singlePagePdfUrl.startsWith('blob:')) {
+            createdPageUrls.push(p.singlePagePdfUrl);
+          }
+          if (p.fullFilePdfUrl && p.fullFilePdfUrl.startsWith('blob:')) {
+            createdPageUrls.push(p.fullFilePdfUrl);
+          }
+        }
+
         if (!active) {
-          URL.revokeObjectURL(res.blobUrl);
+          URL.revokeObjectURL(mergedRes.blobUrl);
+          for (const u of createdPageUrls) {
+            URL.revokeObjectURL(u);
+          }
           return;
         }
-        currentUrl = res.blobUrl;
-        setPdfUrl(res.blobUrl);
-        setPdfBytes(res.pdfBytes);
-        setPageCount(res.pageCount);
-        setFileCount(res.fileCount);
+
+        currentUrl = mergedRes.blobUrl;
+        setPdfUrl(mergedRes.blobUrl);
+        setPdfBytes(mergedRes.pdfBytes);
+        setPageCount(mergedRes.pageCount);
+        setFileCount(mergedRes.fileCount);
+        setContinuousPages(expandedPages);
       } catch (err) {
         console.error('Error generating combined PDF:', err);
       } finally {
@@ -66,17 +103,17 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       if (currentUrl) {
         URL.revokeObjectURL(currentUrl);
       }
+      for (const u of createdPageUrls) {
+        URL.revokeObjectURL(u);
+      }
     };
-  }, [record, onlyPointId, filesByPoint]);
+  }, [record, onlyPointId, filesByPoint, allIncludedFiles]);
 
   if (!record) return null;
 
-  const targetPoints = onlyPointId
-    ? record.points.filter((p) => p.id === onlyPointId)
-    : record.points;
-
-  const allIncludedFiles = targetPoints.flatMap((pt) =>
-    (filesByPoint[pt.id] || []).map((f) => ({ file: f, point: pt }))
+  const totalCombinedPages = Math.max(
+    pageCount || 0,
+    1 + (continuousPages.length || allIncludedFiles.length)
   );
 
   const downloadFileName = onlyPointId
@@ -112,18 +149,17 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
     >
       <div className="bg-white border border-slate-200 rounded-lg w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-slate-200 bg-slate-50">
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-slate-200 bg-slate-50">
           <div className="min-w-0">
             <h2
               id="combined-pdf-modal-title"
               className="text-sm md:text-base font-bold text-slate-900 truncate"
             >
-              एकत्रित PDF प्रिव्ह्यू व डाऊनलोड (Combined PDF: Misal Cover 2026 + Evidence)
+              एकत्रित PDF प्रिव्ह्यू व डाऊनलोड (Combined PDF: Misal Cover 2026 + Continuous PDF &amp; Photo Pages)
             </h2>
             <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
-              Record: {record.recordNo} · Year: {record.year} · Pages:{' '}
-              {pageCount || 1 + allIncludedFiles.length} · Evidence Files:{' '}
-              {fileCount || allIncludedFiles.length}
+              Record: {record.recordNo} · Year: {record.year} · Total Pages:{' '}
+              {totalCombinedPages} · Evidence Files: {fileCount || allIncludedFiles.length}
             </p>
           </div>
 
@@ -161,7 +197,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
         {/* Modal Body: Left Included Evidence Index + Right Multi-Page Unified PDF Document Preview */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           {/* Left Panel: Sequence of merged pages */}
-          <div className="hidden lg:block lg:col-span-4 border-r border-slate-200 bg-slate-50/60 p-4 overflow-y-auto space-y-4">
+          <div className="no-print hidden lg:block lg:col-span-4 border-r border-slate-200 bg-slate-50/60 p-4 overflow-y-auto space-y-4">
             <div>
               <h3 className="text-xs font-bold text-slate-900">
                 Page 1 · Official 2026 Misal Cover Sheet
@@ -175,11 +211,11 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
             <div className="border-t border-slate-200 pt-3">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="text-xs font-bold text-slate-900">
-                  Pages 2–{1 + allIncludedFiles.length} · Merged PDF &amp; Photo Evidence (
-                  {allIncludedFiles.length})
+                  Pages 2–{totalCombinedPages} · Continuous PDF &amp; Photo Pages (
+                  {continuousPages.length || allIncludedFiles.length})
                 </h3>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
-                  {pageCount || 1 + allIncludedFiles.length} pages
+                  {totalCombinedPages} pages
                 </span>
               </div>
 
@@ -190,35 +226,40 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                   </p>
                   <p>
                     The preview shows Page 1 (Official 2026 Misal Cover Sheet). Upload any
-                    PDF or photo to a point to see it automatically merged here.
+                    PDF or photo to a point to see all of its pages opened and merged continuously here.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {allIncludedFiles.map(({ file, point }, idx) => (
+                  {continuousPages.map((pageItem) => (
                     <a
-                      key={file.id}
-                      href={`#merged-page-${idx + 2}`}
+                      key={pageItem.id}
+                      href={`#merged-page-${pageItem.pageNumberInCombined}`}
                       className="block p-2.5 bg-white hover:bg-blue-50/40 border border-slate-200 rounded text-xs space-y-1 transition-colors"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono font-bold text-blue-800 tabular-nums">
-                          Page {idx + 2} · {point.rrNo} (Sr.{point.srNo})
+                          Page {pageItem.pageNumberInCombined} · {pageItem.point.rrNo} (Sr.
+                          {pageItem.point.srNo})
                         </span>
                         <span className="text-emerald-700 font-medium inline-flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          Merged
+                          {pageItem.isPdf
+                            ? `PDF Pg ${pageItem.pageNumberInFile}/${pageItem.totalPagesInFile}`
+                            : 'Photo'}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 text-slate-800 font-medium truncate">
-                        {file.mimeType === 'application/pdf' ? (
+                        {pageItem.isPdf ? (
                           <FileText className="w-3.5 h-3.5 text-red-600 shrink-0" />
                         ) : (
                           <ImageIcon className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                         )}
-                        <span className="truncate">{file.name}</span>
+                        <span className="truncate">{pageItem.file.name}</span>
                       </div>
-                      <p className="text-slate-500 line-clamp-1">{point.description}</p>
+                      <p className="text-slate-500 line-clamp-1 font-marathi">
+                        {pageItem.point.marathiCheckpoint || pageItem.point.description}
+                      </p>
                     </a>
                   ))}
                 </div>
@@ -226,22 +267,24 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
             </div>
           </div>
 
-          {/* Right Panel: Unified Multi-Page PDF Document Renderer */}
+          {/* Right Panel: Unified Multi-Page Continuous Document Renderer */}
           <div className="lg:col-span-8 bg-slate-200/80 overflow-y-auto p-3 md:p-6 space-y-6">
             {loading && (
-              <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900">
+              <div className="no-print flex items-center gap-2 px-4 py-2 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900">
                 <Layers className="w-4 h-4 animate-spin text-blue-700" />
-                <span>Compiling downloadable merged PDF binary...</span>
+                <span>
+                  मूळ PDF व फोटो एकत्रित फाईलमध्ये सलग उघडले जात आहेत (Opening original PDF pages &amp; photos continuously)...
+                </span>
               </div>
             )}
 
             {/* PAGE 1: Official 2026 Misal Cover Sheet */}
             <div
               id="merged-page-1"
-              className="bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-3xl mx-auto space-y-3 text-slate-900"
+              className="misal-print-sheet bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-3xl mx-auto space-y-3 text-slate-900"
             >
               <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 pb-2 border-b border-slate-200">
-                <span>COMBINED PDF DOCUMENT — PAGE 1 OF {1 + allIncludedFiles.length}</span>
+                <span>COMBINED PDF DOCUMENT — PAGE 1 OF {totalCombinedPages}</span>
                 <span>NQAS 2026 · {record.recordNo}</span>
               </div>
 
@@ -290,7 +333,12 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                     {record.startDate}
                   </div>
                   <div className="col-span-6 py-2 px-3 border-r-2 border-slate-800 text-left text-slate-950">
-                    {record.subject}
+                    <div>{record.subject}</div>
+                    {record.marathiMeasurableElement && (
+                      <div className="text-[11px] font-semibold text-blue-900 font-marathi mt-0.5">
+                        {record.marathiMeasurableElement}
+                      </div>
+                    )}
                   </div>
                   <div className="col-span-3 py-2 font-mono tabular-nums text-slate-700">
                     {record.endDate}
@@ -322,8 +370,18 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                           <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums">
                             {pt.srNo}
                           </td>
-                          <td className="border-r-2 border-slate-800 py-2 px-3 font-semibold">
-                            {pt.description}
+                          <td className="border-r-2 border-slate-800 py-2 px-3 font-semibold space-y-1">
+                            <div className="text-slate-950">{pt.description}</div>
+                            {pt.marathiCheckpoint && (
+                              <div className="text-[11px] font-semibold text-blue-950 font-marathi">
+                                तपासणी मुद्दा: {pt.marathiCheckpoint}
+                              </div>
+                            )}
+                            {pt.marathiMeansOfVerification && (
+                              <div className="text-[11px] font-medium text-emerald-900 font-marathi">
+                                घ्यायची माहिती / पुरावा: {pt.marathiMeansOfVerification}
+                              </div>
+                            )}
                           </td>
                           <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums">
                             {pt.rrNo}
@@ -343,95 +401,88 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
               </div>
             </div>
 
-            {/* PAGES 2..N: Each Merged PDF & Photo Evidence Page Rendered Together in One Document Stream */}
-            {allIncludedFiles.map(({ file, point }, idx) => {
-              const isPdf =
-                file.mimeType === 'application/pdf' ||
-                file.name.toLowerCase().endsWith('.pdf');
+            {/* PAGES 2..N: Every Photo AND Every Page of Every Original Uploaded PDF Rendered Continuously Inline */}
+            {continuousPages.map((pageItem) => {
+              const {
+                id,
+                pageNumberInCombined,
+                file,
+                point,
+                isPdf,
+                pageNumberInFile,
+                totalPagesInFile,
+                renderedImageUrl,
+                singlePagePdfUrl,
+              } = pageItem;
 
               return (
                 <div
-                  key={file.id}
-                  id={`merged-page-${idx + 2}`}
-                  className="bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-3xl mx-auto space-y-4"
+                  key={id}
+                  id={`merged-page-${pageNumberInCombined}`}
+                  className="misal-print-sheet bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-3xl mx-auto space-y-3"
                 >
                   {/* Stamped NQAS 2026 Page Header */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-blue-900">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b-2 border-blue-900">
                     <div>
                       <div className="text-[11px] font-mono font-bold text-blue-800 tabular-nums">
-                        COMBINED PDF DOCUMENT — PAGE {idx + 2} OF{' '}
-                        {1 + allIncludedFiles.length} ·{' '}
-                        {isPdf ? 'MERGED PDF DOCUMENT' : 'MERGED PHOTO EVIDENCE'}
+                        COMBINED PDF DOCUMENT — PAGE {pageNumberInCombined} OF{' '}
+                        {totalCombinedPages} ·{' '}
+                        {isPdf
+                          ? `ORIGINAL PDF (${file.name} · PAGE ${pageNumberInFile} OF ${totalPagesInFile})`
+                          : `PHOTO EVIDENCE (${file.name})`}
                       </div>
                       <div className="text-sm font-bold text-slate-900 mt-0.5">
                         {point.recordNo} · {point.rrNo} (Sr. {point.srNo}):{' '}
                         {point.description}
                       </div>
+                      {point.marathiCheckpoint && (
+                        <div className="text-xs font-semibold text-blue-950 font-marathi mt-0.5">
+                          {point.marathiCheckpoint}
+                        </div>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono text-xs font-bold text-white bg-blue-900 px-2.5 py-1 rounded tabular-nums">
                         NQAS 2026 | {point.rrNo}
                       </span>
                     </div>
                   </div>
 
-                  {/* Evidence Content Sheet */}
-                  {!isPdf ? (
+                  {/* Continuous Inline Evidence Content (Both Photos and Original PDF Pages open directly here) */}
+                  {renderedImageUrl ? (
                     <div className="space-y-2">
-                      <div className="border border-slate-200 rounded bg-slate-50 p-3 flex items-center justify-center">
+                      <div className="border border-slate-200 rounded bg-slate-50 p-2 md:p-3 flex items-center justify-center">
                         <img
-                          src={file.dataUrl}
-                          alt={file.name}
+                          src={renderedImageUrl}
+                          alt={`${file.name} - Page ${pageNumberInFile}`}
                           referrerPolicy="no-referrer"
-                          className="max-h-[460px] w-auto object-contain rounded border border-slate-300 bg-white"
+                          className="w-full h-auto max-h-[980px] object-contain rounded border border-slate-300 bg-white"
                         />
                       </div>
                       <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
-                        <span>Photo File: {file.name}</span>
-                        <span>Verified for Year 2026</span>
+                        <span>
+                          {isPdf
+                            ? `Original PDF: ${file.name} (Page ${pageNumberInFile} of ${totalPagesInFile})`
+                            : `Photo File: ${file.name}`}
+                        </span>
+                        <span>NQAS 2026 · {point.recordNo} · {point.rrNo}</span>
                       </div>
                     </div>
                   ) : (
-                    <div className="border border-slate-300 rounded bg-slate-50 p-4 md:p-5 space-y-4">
-                      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-3">
-                        <div className="flex items-center gap-2.5">
-                          <FileText className="w-6 h-6 text-red-600 shrink-0" />
-                          <div>
-                            <div className="text-sm font-bold text-slate-900">
-                              {file.name}
-                            </div>
-                            <div className="text-xs text-slate-600 font-mono tabular-nums">
-                              PDF Evidence Merged into Combined NQAS 2026 Document ·{' '}
-                              {Math.max(1, Math.round(file.sizeBytes / 1024))} KB
-                            </div>
-                          </div>
-                        </div>
-                        <a
-                          href={file.dataUrl}
-                          download={file.name}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-200 rounded transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Source PDF</span>
-                        </a>
+                    <div className="space-y-2">
+                      <div className="border border-slate-300 rounded bg-white overflow-hidden">
+                        <iframe
+                          src={`${singlePagePdfUrl || file.dataUrl}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
+                          title={`${file.name} - Page ${pageNumberInFile}`}
+                          className="w-full h-[840px] border-0 bg-white"
+                        />
                       </div>
-
-                      <div className="bg-white border border-slate-200 rounded p-4 space-y-2 text-xs text-slate-700">
-                        <div className="font-bold text-blue-950">
-                          PRIMARY HEALTH CENTRE BHADA — NQAS 2026 COMPLIANCE RECORD
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px] text-slate-600">
-                          <div>Record No: {point.recordNo}</div>
-                          <div>Reference No: {point.rrNo}</div>
-                          <div>Area: {point.areaOfConcern}</div>
-                          <div>Audit Year: 2026 (01/04/2026 - 31/03/2027)</div>
-                        </div>
-                        <p className="pt-1 text-slate-800 font-medium">
-                          All pages of <strong>{file.name}</strong> are embedded directly
-                          into the downloadable Combined PDF file (
-                          <code className="font-mono text-blue-800">{downloadFileName}</code>
-                          ).
-                        </p>
+                      <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
+                        <span>
+                          Original PDF: {file.name} (Page {pageNumberInFile} of{' '}
+                          {totalPagesInFile})
+                        </span>
+                        <span>NQAS 2026 · {point.recordNo} · {point.rrNo}</span>
                       </div>
                     </div>
                   )}

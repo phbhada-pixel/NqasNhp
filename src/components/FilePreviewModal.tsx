@@ -1,6 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Download, Trash2, Layers } from 'lucide-react';
 import { EvidenceFile, NqasReferencePoint } from '../data/nqasData';
+import {
+  ContinuousEvidencePage,
+  expandEvidenceFilesIntoContinuousPages,
+} from '../utils/pdfMerger';
 
 interface FilePreviewModalProps {
   file: EvidenceFile | null;
@@ -17,7 +21,51 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onDeleteFile,
   onOpenCombinedForPoint,
 }) => {
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pages, setPages] = useState<ContinuousEvidencePage[]>([]);
+  const [loadingPages, setLoadingPages] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const urlsToRevoke: string[] = [];
+
+    async function loadFilePages() {
+      if (!file || !point) {
+        setPages([]);
+        return;
+      }
+      setLoadingPages(true);
+      try {
+        const expanded = await expandEvidenceFilesIntoContinuousPages([{ file, point }]);
+        for (const p of expanded) {
+          if (p.singlePagePdfUrl && p.singlePagePdfUrl.startsWith('blob:')) {
+            urlsToRevoke.push(p.singlePagePdfUrl);
+          }
+          if (p.fullFilePdfUrl && p.fullFilePdfUrl.startsWith('blob:')) {
+            urlsToRevoke.push(p.fullFilePdfUrl);
+          }
+        }
+        if (!active) {
+          for (const u of urlsToRevoke) URL.revokeObjectURL(u);
+          return;
+        }
+        setPages(expanded);
+      } catch {
+        if (active) setPages([]);
+      } finally {
+        if (active) setLoadingPages(false);
+      }
+    }
+
+    loadFilePages();
+
+    return () => {
+      active = false;
+      for (const u of urlsToRevoke) {
+        URL.revokeObjectURL(u);
+      }
+    };
+  }, [file, point]);
 
   if (!file || !point) return null;
 
@@ -98,19 +146,58 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-auto p-2 md:p-4">
-          {isPdf ? (
+        <div className="flex-1 bg-slate-200/80 overflow-y-auto p-3 md:p-6 space-y-4">
+          {loadingPages && (
+            <div className="flex items-center gap-2 px-4 py-2 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900">
+              <Layers className="w-4 h-4 animate-spin text-blue-700" />
+              <span>Opening PDF pages inline...</span>
+            </div>
+          )}
+
+          {!isPdf ? (
+            <div className="bg-white border border-slate-300 rounded p-4 flex items-center justify-center max-w-3xl mx-auto">
+              <img
+                src={file.dataUrl}
+                alt={file.name}
+                referrerPolicy="no-referrer"
+                className="max-w-full max-h-[75vh] object-contain bg-white rounded"
+              />
+            </div>
+          ) : pages.length > 0 ? (
+            pages.map((p) => (
+              <div
+                key={p.id}
+                className="bg-white border border-slate-300 rounded p-3 md:p-4 max-w-3xl mx-auto space-y-2"
+              >
+                <div className="flex items-center justify-between text-xs font-mono text-slate-600 border-b border-slate-200 pb-2">
+                  <span>
+                    {file.name} — Page {p.pageNumberInFile} of {p.totalPagesInFile}
+                  </span>
+                  <span>
+                    {point.recordNo} · {point.rrNo}
+                  </span>
+                </div>
+                {p.renderedImageUrl ? (
+                  <img
+                    src={p.renderedImageUrl}
+                    alt={`${file.name} - Page ${p.pageNumberInFile}`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-auto object-contain rounded border border-slate-200 bg-white"
+                  />
+                ) : (
+                  <iframe
+                    src={`${p.singlePagePdfUrl || file.dataUrl}#toolbar=0&navpanes=0&view=FitH`}
+                    title={`${file.name} - Page ${p.pageNumberInFile}`}
+                    className="w-full h-[800px] border border-slate-300 bg-white rounded"
+                  />
+                )}
+              </div>
+            ))
+          ) : (
             <iframe
               src={file.dataUrl}
               title={file.name}
               className="w-full h-full border border-slate-300 bg-white rounded"
-            />
-          ) : (
-            <img
-              src={file.dataUrl}
-              alt={file.name}
-              referrerPolicy="no-referrer"
-              className="max-w-full max-h-full object-contain bg-white border border-slate-300 rounded p-2"
             />
           )}
         </div>

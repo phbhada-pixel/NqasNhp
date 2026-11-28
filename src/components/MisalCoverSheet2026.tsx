@@ -234,48 +234,47 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 const completed = ptFiles.length > 0;
                 return (
                   <tr key={pt.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="border-r-2 border-slate-800 py-3 px-2 text-center font-mono font-bold text-sm text-slate-950 tabular-nums align-top">
+                    <td className="border-r-2 border-slate-800 py-3.5 px-2 text-center font-mono font-extrabold text-base text-slate-950 tabular-nums align-top">
                       {pt.srNo}
                     </td>
-                    <td className="border-r-2 border-slate-800 py-3 px-3 md:px-4 text-sm font-semibold text-slate-900 align-top space-y-1.5">
-                      <div className="text-slate-950 font-bold">{pt.description}</div>
-                      <div className="text-xs font-bold text-blue-900">
+                    <td className="border-r-2 border-slate-800 py-3.5 px-3 md:px-4 text-base font-bold text-slate-950 align-top space-y-2">
+                      <div className="text-slate-950 font-extrabold text-base md:text-lg">{pt.description}</div>
+                      <div className="text-sm md:text-base font-extrabold text-blue-900">
                         मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
                       </div>
-                      <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-xs space-y-1">
-                        <div className="font-bold text-slate-900">
+                      <div className="bg-blue-50/80 border-2 border-blue-300 rounded p-2.5 text-sm md:text-base space-y-1">
+                        <div className="font-extrabold text-slate-950">
                           काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification):
                         </div>
-                        <div className="text-slate-800 font-medium leading-relaxed">
+                        <div className="text-slate-950 font-bold leading-relaxed">
                           {pt.marathiMeansOfVerification}
                         </div>
                         {pt.meansOfVerification && (
-                          <div className="text-[11px] text-slate-600">
-                            <span className="font-semibold">Toolkit MOV:</span>{' '}
-                            {pt.meansOfVerification}
+                          <div className="text-xs md:text-sm font-bold text-slate-700">
+                            <span>Toolkit MOV:</span> {pt.meansOfVerification}
                           </div>
                         )}
-                        <div className="text-[11px] font-mono font-semibold text-blue-800 pt-0.5">
+                        <div className="text-xs md:text-sm font-mono font-extrabold text-blue-900 pt-0.5">
                           तपासणी पद्धत (Assessment Method): {pt.assessmentMethod} —{' '}
                           {pt.marathiAssessmentMethod}
                         </div>
                       </div>
-                      <div className="no-print mt-1 flex items-center gap-2 text-xs">
+                      <div className="no-print mt-1 flex items-center gap-2 text-sm font-extrabold">
                         {completed ? (
-                          <span className="font-semibold text-emerald-700">
+                          <span className="text-emerald-800">
                             ✓ पूर्ण (Completed · {ptFiles.length}{' '}
                             {ptFiles.length === 1 ? 'file' : 'files'})
                           </span>
                         ) : (
-                          <span className="font-semibold text-amber-700">
+                          <span className="text-amber-800">
                             ○ राहिलेला मुद्दा (Pending Upload)
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="border-r-2 border-slate-800 py-3 px-2 md:px-3 text-center font-mono font-bold text-sm md:text-base text-slate-950 tabular-nums align-top">
+                    <td className="border-r-2 border-slate-800 py-3.5 px-2 md:px-3 text-center font-mono font-extrabold text-base md:text-lg text-slate-950 tabular-nums align-top">
                       <div>{pt.rrNo}</div>
-                      <div className="mt-1 inline-block px-1.5 py-0.5 text-[11px] font-mono font-bold bg-slate-100 border border-slate-300 rounded text-slate-800">
+                      <div className="mt-1 inline-block px-2 py-0.5 text-xs md:text-sm font-mono font-extrabold bg-slate-100 border-2 border-slate-300 rounded text-slate-900">
                         {pt.assessmentMethod}
                       </div>
                     </td>
