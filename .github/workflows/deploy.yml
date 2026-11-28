@@ -13,7 +13,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "nqas-pages-build"
+  group: "pages"
   cancel-in-progress: true
 
 jobs:
@@ -50,3 +50,18 @@ jobs:
             git pull --rebase origin ${{ github.ref_name }} || true
             git push origin HEAD:${{ github.ref_name }} || true
           fi
+
+      - name: Configure GitHub Pages
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        continue-on-error: true
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: './dist'
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4

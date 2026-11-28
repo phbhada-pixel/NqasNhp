@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const rootDir = typeof import.meta.dirname === 'string' ? import.meta.dirname : process.cwd();
+
 export default defineConfig(() => {
   return {
     base: './',
@@ -20,8 +22,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -34,7 +36,7 @@ export default defineConfig(() => {
               const jsFile = files.find((f) => f.endsWith('.js'));
               const cssFile = files.find((f) => f.endsWith('.css'));
 
-              const ghBundleRoot = path.resolve(__dirname, 'gh-bundle');
+              const ghBundleRoot = path.resolve(rootDir, 'gh-bundle');
               fs.mkdirSync(ghBundleRoot, {recursive: true});
 
               if (jsFile) {
@@ -52,14 +54,14 @@ export default defineConfig(() => {
             }
 
             // Also mirror public/assets into root /assets so raw main/(root) GitHub Pages resolves ./assets/...
-            const publicAssetsDir = path.resolve(__dirname, 'public/assets');
-            const rootAssetsDir = path.resolve(__dirname, 'assets');
+            const publicAssetsDir = path.resolve(rootDir, 'public/assets');
+            const rootAssetsDir = path.resolve(rootDir, 'assets');
             if (fs.existsSync(publicAssetsDir)) {
               fs.cpSync(publicAssetsDir, rootAssetsDir, {recursive: true, force: true});
             }
 
             // Also mirror dist/ into docs/ for GitHub Pages "/docs" branch setting
-            const docsDir = path.resolve(__dirname, 'docs');
+            const docsDir = path.resolve(rootDir, 'docs');
             if (fs.existsSync(distDir)) {
               fs.rmSync(docsDir, {recursive: true, force: true});
               fs.cpSync(distDir, docsDir, {recursive: true, force: true});
@@ -77,7 +79,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {
