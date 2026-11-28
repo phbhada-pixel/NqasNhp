@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Download, Trash2, Layers } from 'lucide-react';
+import { X, Download, Trash2, Layers, HardDrive, ExternalLink } from 'lucide-react';
 import { EvidenceFile, NqasReferencePoint } from '../data/nqasData';
 
 interface FilePreviewModalProps {
@@ -8,6 +8,7 @@ interface FilePreviewModalProps {
   onClose: () => void;
   onDeleteFile: (fileId: string, pointId: string) => void;
   onOpenCombinedForPoint: (point: NqasReferencePoint) => void;
+  onSaveFileToDrive?: (file: EvidenceFile, point: NqasReferencePoint) => void;
 }
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
@@ -16,6 +17,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   onDeleteFile,
   onOpenCombinedForPoint,
+  onSaveFileToDrive,
 }) => {
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
@@ -26,13 +28,13 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="file-preview-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl h-[85vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-slate-200 bg-slate-50">
+      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl h-[88vh] flex flex-col overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-slate-200 bg-slate-50">
           <div className="min-w-0">
             <h2
               id="file-preview-modal-title"
@@ -45,7 +47,28 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSaveFileToDrive && (
+              <button
+                type="button"
+                onClick={() => onSaveFileToDrive(file, point)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                <span>Save to Drive (Drive वर सेव्ह)</span>
+              </button>
+            )}
+            {file.remoteUrl && (
+              <a
+                href={file.remoteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open in Drive</span>
+              </a>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -55,7 +78,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors cursor-pointer"
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>View in Combined PDF</span>
+              <span>Combined PDF</span>
             </button>
             <a
               href={file.dataUrl}
@@ -98,7 +121,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-auto p-4">
+        <div className="flex-1 bg-slate-100 flex items-center justify-center overflow-auto p-2 md:p-4">
           {isPdf ? (
             <iframe
               src={file.dataUrl}

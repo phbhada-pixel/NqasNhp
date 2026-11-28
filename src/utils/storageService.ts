@@ -13,6 +13,8 @@ export interface CloudSyncConfig {
   githubBranch: string;
   githubToken: string;
   googleDriveFolderUrl: string;
+  googleAppsScriptUrl: string;
+  autoUploadToDrive: boolean;
   lastSyncedAt: string | null;
 }
 
@@ -197,26 +199,23 @@ export function saveRecordsMeta(records: NqasMisalRecord[]): void {
 }
 
 export function loadCloudConfig(): CloudSyncConfig {
+  const defaults: CloudSyncConfig = {
+    githubRepoUrl: 'https://github.com/phc-bhada/nqas-2026-misal-cover',
+    githubBranch: 'main',
+    githubToken: '',
+    googleDriveFolderUrl: 'https://drive.google.com/drive/my-drive',
+    googleAppsScriptUrl: '',
+    autoUploadToDrive: true,
+    lastSyncedAt: null,
+  };
   try {
     const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
     if (!raw) {
-      return {
-        githubRepoUrl: 'https://github.com/phc-bhada/nqas-2026-misal-cover',
-        githubBranch: 'main',
-        githubToken: '',
-        googleDriveFolderUrl: 'https://drive.google.com/drive/folders/nqas-2026-phc-bhada',
-        lastSyncedAt: null,
-      };
+      return defaults;
     }
-    return JSON.parse(raw) as CloudSyncConfig;
+    return { ...defaults, ...(JSON.parse(raw) as Partial<CloudSyncConfig>) };
   } catch {
-    return {
-      githubRepoUrl: 'https://github.com/phc-bhada/nqas-2026-misal-cover',
-      githubBranch: 'main',
-      githubToken: '',
-      googleDriveFolderUrl: 'https://drive.google.com/drive/folders/nqas-2026-phc-bhada',
-      lastSyncedAt: null,
-    };
+    return defaults;
   }
 }
 
