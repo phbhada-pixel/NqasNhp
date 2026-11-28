@@ -747,34 +747,19 @@ export function getDirectGoogleDriveAppsScriptCode(
   customFolderId?: string,
   customEmail?: string
 ): string {
-  const defaultFolderIdLiteral = (customFolderId || '').trim();
+  const defaultFolderIdLiteral =
+    (customFolderId || '').trim() || '11FTeFRcljL4YQv0ivQhgI9TYEArY7NCS';
   const cleanEmail = (customEmail || DEFAULT_HARDCODED_DRIVE_EMAIL).trim();
 
   return `// ============================================================================
 // NQAS 2026 PHC BHADA — DIRECT GOOGLE DRIVE UPLOAD BRIDGE (${cleanEmail})
 // Hardcoded Target Google Drive Account: ${cleanEmail}
 // ============================================================================
-// WHY FILES WEREN'T SHOWING BEFORE & HOW TO FIX IN 30 SECONDS:
-// 1. Open https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(
-    cleanEmail
-  )}&continue=https://script.google.com
-// 2. Click "New Project", replace all code in Code.gs with this code, and press Ctrl+S (Save).
-// 3. IMPORTANT: Make sure "setupAndAuthorizeDrive" is selected in the top toolbar dropdown
-//    and click the "Run" button ONCE.
-//    -> Click "Review permissions" -> Choose ${cleanEmail} -> "Advanced" ->
-//       "Go to Untitled project (unsafe)" -> "Allow".
-//    -> This immediately creates the "NQAS_2026_PHC_Bhada" folder in ${cleanEmail}'s Google Drive!
-// 4. Click "Deploy" -> "New deployment" -> Select type: "Web app".
-//    -> Execute as: "Me (${cleanEmail})"
-//    -> Who has access: "Anyone"
-//    -> Click "Deploy" and copy the Web App URL (https://script.google.com/macros/s/.../exec).
-// 5. Paste that Web App URL into the NQAS 2026 app and click "Test & Upload All Files to Drive"!
 
 var HARDCODED_DRIVE_ACCOUNT = "${cleanEmail}";
 var DEFAULT_TARGET_FOLDER_ID = "${defaultFolderIdLiteral}";
 var ROOT_FOLDER_NAME = "${DEFAULT_DRIVE_ROOT_FOLDER_NAME}";
 
-// STEP 1: Click "Run" on this function first to authorize DriveApp & create the folder!
 function setupAndAuthorizeDrive() {
   var rootFolder = getOrCreateRootFolder_(ROOT_FOLDER_NAME, DEFAULT_TARGET_FOLDER_ID);
   var testFile = rootFolder.createFile(
@@ -804,6 +789,14 @@ function doGet(e) {
     // 1. Fetch a single PDF or Photo file's base64 bytes for cross-origin GitHub Pages rendering
     if (action === "getNqasFile" && params.fileId) {
       var targetFile = DriveApp.getFileById(params.fileId);
+      if (targetFile.isTrashed()) {
+        return ContentService.createTextOutput(JSON.stringify({
+          ok: false,
+          trashed: true,
+          fileId: params.fileId,
+          error: "File was deleted in Google Drive."
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
       var blob = targetFile.getBlob();
       var sizeBytes = blob.getBytes().length;
       var mimeType = blob.getContentType() || targetFile.getMimeType() || "application/pdf";
@@ -830,7 +823,7 @@ function doGet(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // 2. List manifest state + scan all record subfolders in NQAS_2026_PHC_Bhada
+    // 2. List manifest state + scan all active non-trashed files in NQAS_2026_PHC_Bhada
     if (action === "listNqasFiles") {
       var manifestState = readManifestFromRoot_(rootFolder);
       var mergedState = scanSubfoldersIntoState_(rootFolder, manifestState);
@@ -840,7 +833,7 @@ function doGet(e) {
         accountEmail: HARDCODED_DRIVE_ACCOUNT,
         folderId: rootFolder.getId(),
         folderName: rootFolder.getName(),
-        updatedAt: mergedState.updatedAt,
+        updatedAt: mergedState.updatedAt || new Date().toISOString(),
         manifestFileId: mergedState.manifestFileId || "",
         filesByPoint: mergedState.filesByPoint || {},
         deletedFileIds: mergedState.deletedFileIds || [],
@@ -866,10 +859,23 @@ function doGet(e) {
   }
 }
 
+function getLatestNonTrashedFileByName_(folder, fileName) {
+  var files = folder.getFilesByName(fileName);
+  var latest = null;
+  while (files.hasNext()) {
+    var f = files.next();
+    if (f.isTrashed()) continue;
+    if (!latest || f.getLastUpdated().getTime() > latest.getLastUpdated().getTime()) {
+      latest = f;
+    }
+  }
+  return latest;
+}
+
 function findOrCreateManifestFile_(rootFolder, initialJson) {
-  var files = rootFolder.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
-  if (files.hasNext()) {
-    return files.next();
+  var existing = getLatestNonTrashedFileByName_(rootFolder, "_NQAS_2026_DRIVE_MANIFEST.json");
+  if (existing) {
+    return existing;
   }
   var created = rootFolder.createFile(
     "_NQAS_2026_DRIVE_MANIFEST.json",
@@ -885,9 +891,8 @@ function findOrCreateManifestFile_(rootFolder, initialJson) {
 function readManifestFromRoot_(rootFolder) {
   var empty = { version: 1, updatedAt: "", manifestFileId: "", filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {} };
   try {
-    var rootFiles = rootFolder.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
-    if (rootFiles.hasNext()) {
-      var f = rootFiles.next();
+    var f = getLatestNonTrashedFileByName_(rootFolder, "_NQAS_2026_DRIVE_MANIFEST.json");
+    if (f) {
       var parsed = JSON.parse(f.getBlob().getDataAsString("UTF-8"));
       parsed.manifestFileId = f.getId();
       return parsed;
@@ -895,14 +900,7 @@ function readManifestFromRoot_(rootFolder) {
     var syncFolders = rootFolder.getFoldersByName("NQAS_2026_SYNC_INDEX");
     if (syncFolders.hasNext()) {
       var sf = syncFolders.next();
-      var subFiles = sf.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
-      var latestFile = null;
-      while (subFiles.hasNext()) {
-        var cand = subFiles.next();
-        if (!latestFile || cand.getLastUpdated().getTime() > latestFile.getLastUpdated().getTime()) {
-          latestFile = cand;
-        }
-      }
+      var latestFile = getLatestNonTrashedFileByName_(sf, "_NQAS_2026_DRIVE_MANIFEST.json");
       if (latestFile) {
         var parsedSub = JSON.parse(latestFile.getBlob().getDataAsString("UTF-8"));
         parsedSub.manifestFileId = latestFile.getId();
@@ -913,65 +911,122 @@ function readManifestFromRoot_(rootFolder) {
   return empty;
 }
 
+function isDriveFileActive_(fileId, activeInFolderMap) {
+  if (!fileId) return false;
+  if (activeInFolderMap[fileId]) return true;
+  try {
+    var f = DriveApp.getFileById(fileId);
+    return !f.isTrashed();
+  } catch (e) {
+    return false;
+  }
+}
+
 function scanSubfoldersIntoState_(rootFolder, state) {
   var deletedMap = {};
   var deletedList = state.deletedFileIds || [];
   for (var d = 0; d < deletedList.length; d++) {
     deletedMap[deletedList[d]] = true;
   }
+
+  // 1. Scan all non-trashed files inside rootFolder + record subfolders first
+  var activeInFolderMap = {};
+  var discoveredFiles = [];
+  var folders = rootFolder.getFolders();
+  while (folders.hasNext()) {
+    var sub = folders.next();
+    if (sub.isTrashed()) continue;
+    var subName = sub.getName();
+    if (subName === "NQAS_2026_SYNC_INDEX") continue;
+    var subFiles = sub.getFiles();
+    while (subFiles.hasNext()) {
+      var df = subFiles.next();
+      if (df.isTrashed()) continue;
+      var dfId = df.getId();
+      activeInFolderMap[dfId] = true;
+      discoveredFiles.push(df);
+    }
+  }
+
+  // 2. Validate existing manifest entries against live Google Drive (prune files deleted in Drive!)
   var filesByPoint = state.filesByPoint || {};
   var seenIds = {};
+  var prunedAny = false;
   for (var pid in filesByPoint) {
     var arr = filesByPoint[pid] || [];
     var filtered = [];
     for (var i = 0; i < arr.length; i++) {
       var item = arr[i];
       var fid = item.driveFileId || item.id;
-      if (!fid || deletedMap[fid]) continue;
+      if (!fid || deletedMap[fid] || !isDriveFileActive_(fid, activeInFolderMap)) {
+        if (fid && !deletedMap[fid]) {
+          deletedMap[fid] = true;
+          deletedList.push(fid);
+        }
+        prunedAny = true;
+        continue;
+      }
       seenIds[fid] = true;
       filtered.push(item);
     }
-    if (filtered.length > 0) filesByPoint[pid] = filtered;
-    else delete filesByPoint[pid];
-  }
-
-  var folders = rootFolder.getFolders();
-  while (folders.hasNext()) {
-    var sub = folders.next();
-    var subName = sub.getName();
-    if (subName === "NQAS_2026_SYNC_INDEX") continue;
-    var subFiles = sub.getFiles();
-    while (subFiles.hasNext()) {
-      var df = subFiles.next();
-      var dfId = df.getId();
-      if (df.isTrashed() || deletedMap[dfId] || seenIds[dfId]) continue;
-      var fname = df.getName();
-      if (fname === "_NQAS_2026_DRIVE_MANIFEST.json" || fname === "NQAS_2026_PHC_Bhada_Drive_Connected.txt") continue;
-      var rrMatch = fname.match(/NQAS2026_([^_]+_[^_]+)_([^_]+)_(.+)/);
-      var mime = df.getMimeType() || "application/pdf";
-      if (rrMatch) {
-        var recKey = rrMatch[1].replace(/_/g, " ");
-        var rrNo = rrMatch[2];
-        var origName = rrMatch[3];
-        var fallbackPointId = recKey.replace(/\\s+/g, "_") + "_" + rrNo;
-        if (!filesByPoint[fallbackPointId]) filesByPoint[fallbackPointId] = [];
-        filesByPoint[fallbackPointId].push({
-          id: dfId,
-          driveFileId: dfId,
-          pointId: fallbackPointId,
-          recordNo: recKey,
-          rrNo: rrNo,
-          name: origName,
-          mimeType: mime,
-          sizeBytes: df.getSize(),
-          uploadedAt: df.getDateCreated().toISOString(),
-          storageLocation: "cloud-drive",
-          remoteUrl: "https://drive.google.com/file/d/" + dfId + "/view"
-        });
-      }
+    if (filtered.length > 0) {
+      filesByPoint[pid] = filtered;
+    } else {
+      delete filesByPoint[pid];
+      if (arr.length > 0) prunedAny = true;
     }
   }
+
+  // 3. Auto-discover any active Drive files in subfolders missing from the manifest
+  for (var k = 0; k < discoveredFiles.length; k++) {
+    var dfItem = discoveredFiles[k];
+    var dfItemId = dfItem.getId();
+    if (deletedMap[dfItemId] || seenIds[dfItemId]) continue;
+    var fname = dfItem.getName();
+    if (fname === "_NQAS_2026_DRIVE_MANIFEST.json" || fname === "NQAS_2026_PHC_Bhada_Drive_Connected.txt") continue;
+    var rrMatch = fname.match(/NQAS2026_([^_]+_[^_]+)_([^_]+)_(.+)/);
+    var mime = dfItem.getMimeType() || "application/pdf";
+    if (rrMatch) {
+      var recKey = rrMatch[1].replace(/_/g, " ");
+      var rrNo = rrMatch[2];
+      var origName = rrMatch[3];
+      var fallbackPointId = recKey.replace(/\\s+/g, "_") + "_" + rrNo;
+      if (!filesByPoint[fallbackPointId]) filesByPoint[fallbackPointId] = [];
+      filesByPoint[fallbackPointId].push({
+        id: dfItemId,
+        driveFileId: dfItemId,
+        pointId: fallbackPointId,
+        recordNo: recKey,
+        rrNo: rrNo,
+        name: origName,
+        mimeType: mime,
+        sizeBytes: dfItem.getSize(),
+        uploadedAt: dfItem.getDateCreated().toISOString(),
+        storageLocation: "cloud-drive",
+        remoteUrl: "https://drive.google.com/file/d/" + dfItemId + "/view"
+      });
+      seenIds[dfItemId] = true;
+      prunedAny = true;
+    }
+  }
+
   state.filesByPoint = filesByPoint;
+  state.deletedFileIds = deletedList;
+  if (prunedAny) {
+    state.updatedAt = new Date().toISOString();
+    try {
+      var mf = findOrCreateManifestFile_(rootFolder, JSON.stringify(state));
+      mf.setContent(JSON.stringify({
+        version: 1,
+        updatedAt: state.updatedAt,
+        filesByPoint: state.filesByPoint,
+        deletedFileIds: state.deletedFileIds,
+        pointNotes: state.pointNotes || {},
+        recordsMeta: state.recordsMeta || {}
+      }));
+      state.manifestFileId = mf.getId();
+    } catch (syncErr) {}
+  }
   return state;
 }
 
@@ -1007,11 +1062,18 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Delete file from Google Drive
+    // Delete file from Google Drive & prune from manifest immediately
     if (action === "deleteNqasFile" && payload.fileId) {
       try {
         DriveApp.getFileById(payload.fileId).setTrashed(true);
       } catch (delErr) {}
+      try {
+        var curState = readManifestFromRoot_(rootFolder);
+        var dList = curState.deletedFileIds || [];
+        if (dList.indexOf(payload.fileId) === -1) dList.push(payload.fileId);
+        curState.deletedFileIds = dList;
+        scanSubfoldersIntoState_(rootFolder, curState);
+      } catch (pruneErr) {}
       return ContentService.createTextOutput(JSON.stringify({
         ok: true,
         deletedFileId: payload.fileId

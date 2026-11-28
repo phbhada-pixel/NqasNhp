@@ -96,7 +96,7 @@ export default function App() {
   const [pointNotes, setPointNotes] = useState<Record<string, string>>(() =>
     loadSavedPointNotes()
   );
-  const [isLoadingDb, setIsLoadingDb] = useState(false);
+  const [isLoadingDb, setIsLoadingDb] = useState(true);
 
   // 3-Level Hierarchical Cascade State: Area (A-H) -> Point (ME Record) -> Sub-Point & RR
   const initialNav = useMemo(() => loadInitialCascadeNav(), []);

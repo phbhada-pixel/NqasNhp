@@ -358,6 +358,23 @@ test('extractDriveFileId and Apps Script cross-origin helpers support AI Studio 
   assert.ok(code.includes('action === "getNqasFile"'));
   assert.ok(code.includes('action === "saveManifest"'));
   assert.ok(code.includes('action === "deleteNqasFile"'));
+  assert.ok(code.includes('isDriveFileActive_'));
+  assert.ok(code.includes('isTrashed()'));
+  assert.ok(code.includes('trashed: true'));
+  assert.ok(code.includes('11FTeFRcljL4YQv0ivQhgI9TYEArY7NCS'));
 });
 
+test('storageService initial state starts clean without localStorage resurrection', async () => {
+  const {
+    loadSavedFilesByPoint,
+    loadSavedPointNotes,
+    loadSavedRecordsMeta,
+    purgeAllLocalBrowserStorage,
+  } = await import('./storageService');
+
+  purgeAllLocalBrowserStorage();
+  assert.deepEqual(loadSavedFilesByPoint(), {});
+  assert.deepEqual(loadSavedPointNotes(), {});
+  assert.equal(loadSavedRecordsMeta().length, 54);
+});
 
