@@ -14,6 +14,7 @@ import { EvidenceFile, NqasMisalRecord } from '../data/nqasData';
 import { buildCombinedPdfForRecord } from '../utils/pdfMerger';
 import {
   buildAccountAwareDriveUrl,
+  hasLiveGoogleDriveConnection,
   uploadToGoogleDriveDirect,
 } from '../utils/directDriveService';
 
@@ -22,9 +23,11 @@ interface CombinedPdfModalProps {
   onlyPointId?: string;
   filesByPoint: Record<string, EvidenceFile[]>;
   appsScriptUrl?: string;
+  googleAccessToken?: string;
   googleDriveFolderUrl?: string;
   googleDriveFolderId?: string;
   targetDriveEmail?: string;
+  onOpenDriveSetup?: () => void;
   onClose: () => void;
 }
 
@@ -33,9 +36,11 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   onlyPointId,
   filesByPoint,
   appsScriptUrl = '',
+  googleAccessToken = '',
   googleDriveFolderUrl = 'https://drive.google.com/drive/my-drive',
   googleDriveFolderId = '',
-  targetDriveEmail = '',
+  targetDriveEmail = 'nhpbhada@gmail.com',
+  onOpenDriveSetup,
   onClose,
 }) => {
   const [loading, setLoading] = useState(false);
@@ -44,6 +49,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   const [pageCount, setPageCount] = useState(0);
   const [fileCount, setFileCount] = useState(0);
   const [driveStatus, setDriveStatus] = useState<{
+    ok: boolean;
     message: string;
     viewUrl?: string;
   } | null>(null);
@@ -117,13 +123,16 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       }
       const base64DataUrl = `data:application/pdf;base64,${btoa(binary)}`;
 
-      // 2. If Apps Script Direct Drive Bridge is configured, upload straight to the chosen Google Drive
+      // 2. If Apps Script Direct Drive Bridge or Drive Access Token is configured, upload straight to nhpbhada@gmail.com Drive
       if (
-        appsScriptUrl &&
-        appsScriptUrl.trim().startsWith('https://script.google.com/macros/s/')
+        hasLiveGoogleDriveConnection({
+          googleAppsScriptUrl: appsScriptUrl,
+          googleAccessToken,
+        })
       ) {
         const res = await uploadToGoogleDriveDirect({
           appsScriptUrl,
+          googleAccessToken,
           googleDriveFolderUrl,
           googleDriveFolderId,
           targetDriveEmail,
@@ -134,6 +143,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
           rrNo: onlyPointId ? targetPoints[0]?.rrNo || 'ALL' : 'ALL',
         });
         setDriveStatus({
+          ok: res.success,
           message: res.message,
           viewUrl: res.driveViewUrl || accountDriveUrl,
         });
@@ -141,7 +151,9 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       }
 
       // 3. On mobile devices supporting Web Share API with files, invoke native "Save to Drive" app sheet
-      if (typeof navigator !== 'undefined' && navigator.share) {
+      const isMobileViewport =
+        typeof window !== 'undefined' && window.innerWidth < 768;
+      if (isMobileViewport && typeof navigator !== 'undefined' && navigator.share) {
         try {
           const pdfFile = new File([new Uint8Array(pdfBytes)], downloadFileName, {
             type: 'application/pdf',
@@ -153,25 +165,21 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
               files: [pdfFile],
             });
             setDriveStatus({
+              ok: true,
               message: `Shared "${downloadFileName}" directly to Google Drive App.`,
               viewUrl: accountDriveUrl,
             });
             return;
           }
         } catch {
-          // Proceed to direct download + Drive folder link
+          // Proceed to setup prompt
         }
       }
 
-      // 4. Download merged PDF & provide direct Google Drive folder open button for their chosen account
-      const a = document.createElement('a');
-      a.href = pdfUrl;
-      a.download = downloadFileName;
-      a.click();
+      // 4. Not connected yet: prompt user to connect the 30-second Drive bridge for nhpbhada@gmail.com
       setDriveStatus({
-        message: `Downloaded "${downloadFileName}" ready for ${
-          targetDriveEmail ? `Google Drive (${targetDriveEmail})` : 'your selected Google Drive'
-        } (${record.recordNo}).`,
+        ok: false,
+        message: `${targetDriveEmail || 'nhpbhada@gmail.com'} Google Drive Bridge is not connected yet. Click "Connect Drive Bridge" to paste your 30-second Web App URL or Access Token so Combined PDFs upload directly into Google Drive.`,
         viewUrl: accountDriveUrl,
       });
     } finally {
@@ -250,22 +258,47 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
 
         {/* Google Drive Status Strip */}
         {driveStatus && (
-          <div className="px-4 md:px-6 py-2.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+          <div
+            className={`px-4 md:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+              driveStatus.ok
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
             <div className="flex items-center gap-2 font-medium">
-              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${
+                  driveStatus.ok ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              />
               <span>{driveStatus.message}</span>
             </div>
-            {driveStatus.viewUrl && (
-              <a
-                href={driveStatus.viewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-bold text-emerald-800 hover:underline"
-              >
-                <span>Open in Google Drive</span>
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
+            <div className="flex items-center gap-2">
+              {!driveStatus.ok && onOpenDriveSetup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenDriveSetup();
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1 font-bold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>Connect Drive Bridge</span>
+                </button>
+              )}
+              {driveStatus.viewUrl && (
+                <a
+                  href={driveStatus.viewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-bold text-emerald-800 hover:underline"
+                >
+                  <span>Open in Google Drive</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
           </div>
         )}
 

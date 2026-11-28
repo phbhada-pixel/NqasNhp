@@ -6,6 +6,7 @@ import {
   Github,
   FolderSync,
   CheckCircle2,
+  AlertCircle,
   Trash2,
   HardDrive,
   Copy,
@@ -13,19 +14,25 @@ import {
   Code2,
   UserPlus,
   Users,
+  KeyRound,
+  Play,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord } from '../data/nqasData';
 import { NqasProgressStats, generateGitHubRepoReadme } from '../utils/nqasLogic';
 import {
   CloudSyncConfig,
   GoogleDriveAccountProfile,
+  HARDCODED_DRIVE_EMAIL,
   loadCloudConfig,
   saveCloudConfig,
 } from '../utils/storageService';
 import {
+  DEFAULT_DRIVE_ROOT_FOLDER_NAME,
   buildAccountAwareDriveUrl,
   extractDriveFolderId,
   getDirectGoogleDriveAppsScriptCode,
+  hasLiveGoogleDriveConnection,
+  testGoogleDriveConnection,
   uploadToGoogleDriveDirect,
 } from '../utils/directDriveService';
 
@@ -38,7 +45,12 @@ interface CloudGitHubModalProps {
   onImportArchive: (filesByPoint: Record<string, EvidenceFile[]>) => Promise<void>;
   onResetAllEvidence: () => Promise<void>;
   onConfigUpdated?: (config: CloudSyncConfig) => void;
-  onSyncAllToDrive?: () => Promise<void>;
+  onSyncAllToDrive?: (overrideConfig?: CloudSyncConfig) => Promise<{
+    uploadedCount: number;
+    failedCount: number;
+    lastMessage: string;
+    folderUrl?: string;
+  }>;
 }
 
 export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
@@ -53,56 +65,234 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
   onSyncAllToDrive,
 }) => {
   const [config, setConfig] = useState<CloudSyncConfig>(() => loadCloudConfig());
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{
+    type: 'success' | 'warning' | 'error';
+    text: string;
+    folderUrl?: string;
+  } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showScriptCode, setShowScriptCode] = useState(false);
+  const [showScriptCode, setShowScriptCode] = useState(true);
+  const [isTestingDrive, setIsTestingDrive] = useState(false);
   const [isBatchSyncing, setIsBatchSyncing] = useState(false);
 
   if (!isOpen) return null;
 
-  const totalUploadedFiles = (Object.values(filesByPoint) as EvidenceFile[][]).reduce(
-    (acc, arr) => acc + arr.length,
-    0
-  );
+  const allEvidenceFiles = (Object.values(filesByPoint) as EvidenceFile[][]).flat();
+  const totalUploadedFiles = allEvidenceFiles.length;
+  const cloudSyncedCount = allEvidenceFiles.filter(
+    (f) => f.storageLocation === 'cloud-drive'
+  ).length;
+  const localOnlyCount = totalUploadedFiles - cloudSyncedCount;
 
   const detectedFolderId =
     config.googleDriveFolderId || extractDriveFolderId(config.googleDriveFolderUrl);
 
+  const isLiveConnected = hasLiveGoogleDriveConnection({
+    googleAppsScriptUrl: config.googleAppsScriptUrl,
+    googleAccessToken: config.googleAccessToken,
+  });
+
+  const activeEmail = (config.targetDriveEmail || HARDCODED_DRIVE_EMAIL).trim();
+
   const accountDriveOpenUrl = buildAccountAwareDriveUrl(
     config.googleDriveFolderUrl,
-    config.targetDriveEmail,
+    activeEmail,
     false
   );
 
   const accountChooserDriveUrl = buildAccountAwareDriveUrl(
     config.googleDriveFolderUrl,
-    config.targetDriveEmail,
+    activeEmail,
     true
   );
 
-  const persistAndNotify = (updated: CloudSyncConfig, msg: string) => {
+  const persistAndNotify = (
+    updated: CloudSyncConfig,
+    msg: string,
+    type: 'success' | 'warning' | 'error' = 'success',
+    folderUrl?: string
+  ) => {
     setConfig(updated);
     saveCloudConfig(updated);
     if (onConfigUpdated) {
       onConfigUpdated(updated);
     }
-    setStatusMsg(msg);
+    setStatusMsg({ type, text: msg, folderUrl });
   };
 
-  const handleSaveConfig = (e: React.FormEvent) => {
+  const handleTestAndVerifyDrive = async () => {
+    setIsTestingDrive(true);
+    setStatusMsg(null);
+    try {
+      const extractedId = extractDriveFolderId(config.googleDriveFolderUrl);
+      const testRes = await testGoogleDriveConnection({
+        appsScriptUrl: config.googleAppsScriptUrl,
+        googleAccessToken: config.googleAccessToken,
+        googleDriveFolderUrl: config.googleDriveFolderUrl,
+        googleDriveFolderId: extractedId || config.googleDriveFolderId,
+        targetDriveEmail: activeEmail,
+      });
+
+      if (testRes.ok) {
+        const updated: CloudSyncConfig = {
+          ...config,
+          targetDriveEmail: activeEmail,
+          googleDriveFolderId: testRes.folderId || extractedId || config.googleDriveFolderId,
+          googleDriveFolderUrl: testRes.folderUrl || config.googleDriveFolderUrl,
+          isDriveVerified: true,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        persistAndNotify(updated, testRes.message, 'success', testRes.folderUrl);
+      } else {
+        const updated: CloudSyncConfig = {
+          ...config,
+          targetDriveEmail: activeEmail,
+          googleDriveFolderId: extractedId || config.googleDriveFolderId,
+          isDriveVerified: false,
+        };
+        persistAndNotify(updated, testRes.message, 'error');
+      }
+    } finally {
+      setIsTestingDrive(false);
+    }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     const extractedId = extractDriveFolderId(config.googleDriveFolderUrl);
-    const updated: CloudSyncConfig = {
+    const nextConfig: CloudSyncConfig = {
       ...config,
+      targetDriveEmail: activeEmail,
       googleDriveFolderId: extractedId || config.googleDriveFolderId,
       lastSyncedAt: new Date().toISOString(),
     };
-    persistAndNotify(
-      updated,
-      `Switched active Google Drive to "${
-        updated.targetDriveEmail || updated.targetDriveLabel || 'Custom Google Drive'
-      }"${extractedId ? ` (Folder ID: ${extractedId})` : ''}.`
-    );
+
+    if (
+      hasLiveGoogleDriveConnection({
+        googleAppsScriptUrl: nextConfig.googleAppsScriptUrl,
+        googleAccessToken: nextConfig.googleAccessToken,
+      })
+    ) {
+      setIsTestingDrive(true);
+      try {
+        const testRes = await testGoogleDriveConnection({
+          appsScriptUrl: nextConfig.googleAppsScriptUrl,
+          googleAccessToken: nextConfig.googleAccessToken,
+          googleDriveFolderUrl: nextConfig.googleDriveFolderUrl,
+          googleDriveFolderId: nextConfig.googleDriveFolderId,
+          targetDriveEmail: activeEmail,
+        });
+        nextConfig.isDriveVerified = testRes.ok;
+        if (testRes.folderId) {
+          nextConfig.googleDriveFolderId = testRes.folderId;
+        }
+        if (testRes.folderUrl) {
+          nextConfig.googleDriveFolderUrl = testRes.folderUrl;
+        }
+        persistAndNotify(
+          nextConfig,
+          testRes.message,
+          testRes.ok ? 'success' : 'error',
+          testRes.folderUrl
+        );
+      } finally {
+        setIsTestingDrive(false);
+      }
+    } else {
+      nextConfig.isDriveVerified = false;
+      persistAndNotify(
+        nextConfig,
+        `Saved Google Drive settings for "${activeEmail}". Paste your 30-second Apps Script Web App URL or Access Token below so uploaded files appear in ${activeEmail}'s Google Drive.`,
+        'warning'
+      );
+    }
+  };
+
+  const handleBatchSyncAllToDrive = async () => {
+    const extractedId = extractDriveFolderId(config.googleDriveFolderUrl);
+    const activeConfig: CloudSyncConfig = {
+      ...config,
+      targetDriveEmail: activeEmail,
+      googleDriveFolderId: extractedId || config.googleDriveFolderId,
+    };
+
+    if (
+      !hasLiveGoogleDriveConnection({
+        googleAppsScriptUrl: activeConfig.googleAppsScriptUrl,
+        googleAccessToken: activeConfig.googleAccessToken,
+      })
+    ) {
+      setStatusMsg({
+        type: 'error',
+        text: `Cannot push files to ${activeEmail} Google Drive yet because both the "Direct Google Drive Web App URL" and "Google Drive Access Token" fields are empty. Complete the 30-second setup below first!`,
+      });
+      return;
+    }
+
+    setIsBatchSyncing(true);
+    setStatusMsg(null);
+    try {
+      saveCloudConfig(activeConfig);
+      if (onConfigUpdated) {
+        onConfigUpdated(activeConfig);
+      }
+
+      if (onSyncAllToDrive) {
+        const res = await onSyncAllToDrive(activeConfig);
+        const updated: CloudSyncConfig = {
+          ...activeConfig,
+          isDriveVerified: res.uploadedCount > 0,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        persistAndNotify(
+          updated,
+          res.lastMessage,
+          res.failedCount === 0 && res.uploadedCount > 0 ? 'success' : 'error',
+          res.folderUrl || accountDriveOpenUrl
+        );
+      } else {
+        let uploaded = 0;
+        let lastErr = '';
+        const allPoints = records.flatMap((r) => r.points);
+        for (const pt of allPoints) {
+          const list = filesByPoint[pt.id] || [];
+          for (const f of list) {
+            const up = await uploadToGoogleDriveDirect({
+              appsScriptUrl: activeConfig.googleAppsScriptUrl,
+              googleAccessToken: activeConfig.googleAccessToken,
+              googleDriveFolderUrl: activeConfig.googleDriveFolderUrl,
+              googleDriveFolderId: activeConfig.googleDriveFolderId,
+              targetDriveEmail: activeEmail,
+              fileName: `NQAS2026_${pt.recordNo.replace(/\s+/g, '_')}_${pt.rrNo}_${f.name}`,
+              mimeType: f.mimeType,
+              dataUrl: f.dataUrl,
+              recordNo: pt.recordNo,
+              rrNo: pt.rrNo,
+            });
+            if (up.success) {
+              uploaded++;
+            } else {
+              lastErr = up.message;
+            }
+          }
+        }
+        const updated: CloudSyncConfig = {
+          ...activeConfig,
+          isDriveVerified: uploaded > 0,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        persistAndNotify(
+          updated,
+          uploaded > 0
+            ? `✓ Uploaded ${uploaded} NQAS 2026 file(s) directly into ${activeEmail} Google Drive folder "${DEFAULT_DRIVE_ROOT_FOLDER_NAME}"!`
+            : lastErr || 'No files uploaded.',
+          uploaded > 0 ? 'success' : 'error',
+          accountDriveOpenUrl
+        );
+      }
+    } finally {
+      setIsBatchSyncing(false);
+    }
   };
 
   const handleSaveAsNewDriveProfile = () => {
@@ -111,9 +301,9 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
       id: `drive_${Date.now()}`,
       label:
         config.targetDriveLabel.trim() ||
-        config.targetDriveEmail.trim() ||
+        activeEmail ||
         `Google Drive Account ${(config.savedDriveAccounts?.length || 0) + 1}`,
-      email: config.targetDriveEmail.trim(),
+      email: activeEmail,
       folderUrl: config.googleDriveFolderUrl.trim() || 'https://drive.google.com/drive/my-drive',
       folderId: extractedId || config.googleDriveFolderId,
       appsScriptUrl: config.googleAppsScriptUrl.trim(),
@@ -126,9 +316,8 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
     };
     persistAndNotify(
       updated,
-      `Added and activated new Google Drive account profile: "${newProfile.label}" (${
-        newProfile.email || 'Any Google Account'
-      }).`
+      `Saved Google Drive profile: "${newProfile.label}" (${newProfile.email}).`,
+      'success'
     );
   };
 
@@ -144,75 +333,25 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
     };
     persistAndNotify(
       updated,
-      `Switched active Google Drive to "${profile.label}"${
-        profile.email ? ` (${profile.email})` : ''
-      }.`
-    );
-  };
-
-  const handlePrepareBlankOtherDrive = () => {
-    setConfig((prev) => ({
-      ...prev,
-      targetDriveLabel: `Other Google Drive ${(prev.savedDriveAccounts?.length || 1) + 1}`,
-      targetDriveEmail: '',
-      googleDriveFolderUrl: '',
-      googleDriveFolderId: '',
-      googleAppsScriptUrl: '',
-    }));
-    setStatusMsg(
-      'Enter your other Google Drive email, folder link, or Apps Script URL below and click "Save & Use This Google Drive".'
+      `Switched active Google Drive to "${profile.label}" (${profile.email}).`,
+      'success'
     );
   };
 
   const handleCopyAppsScript = async () => {
     try {
       await navigator.clipboard.writeText(
-        getDirectGoogleDriveAppsScriptCode(detectedFolderId, config.targetDriveEmail)
+        getDirectGoogleDriveAppsScriptCode(detectedFolderId, activeEmail)
       );
-      setStatusMsg(
-        'Copied Google Apps Script (Code.gs) configured for your selected Google Drive account & folder!'
-      );
+      setStatusMsg({
+        type: 'success',
+        text: `✓ Copied Code.gs script hardcoded for ${activeEmail}! Now click "Open script.google.com", paste it, click "Run (setupAndAuthorizeDrive)" once, and deploy as Web App.`,
+      });
     } catch {
-      setStatusMsg('Select and copy the script code from the box below.');
-    }
-  };
-
-  const handleBatchSyncAllToDrive = async () => {
-    setIsBatchSyncing(true);
-    try {
-      if (onSyncAllToDrive) {
-        await onSyncAllToDrive();
-      } else {
-        const allPoints = records.flatMap((r) => r.points);
-        for (const pt of allPoints) {
-          const list = filesByPoint[pt.id] || [];
-          for (const f of list) {
-            await uploadToGoogleDriveDirect({
-              appsScriptUrl: config.googleAppsScriptUrl,
-              googleDriveFolderUrl: config.googleDriveFolderUrl,
-              googleDriveFolderId: detectedFolderId,
-              targetDriveEmail: config.targetDriveEmail,
-              fileName: `NQAS2026_${pt.recordNo.replace(/\s+/g, '_')}_${pt.rrNo}_${f.name}`,
-              mimeType: f.mimeType,
-              dataUrl: f.dataUrl,
-              recordNo: pt.recordNo,
-              rrNo: pt.rrNo,
-            });
-          }
-        }
-      }
-      const updated: CloudSyncConfig = {
-        ...config,
-        lastSyncedAt: new Date().toISOString(),
-      };
-      persistAndNotify(
-        updated,
-        `Synced ${totalUploadedFiles} NQAS 2026 evidence file(s) directly to ${
-          config.targetDriveEmail || config.targetDriveLabel || 'your selected Google Drive'
-        }.`
-      );
-    } finally {
-      setIsBatchSyncing(false);
+      setStatusMsg({
+        type: 'warning',
+        text: 'Select and copy the script code from the box below.',
+      });
     }
   };
 
@@ -221,7 +360,7 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
       project: 'NQAS 2026 Misal Cover & Evidence Manager - PHC Bhada',
       year: '2026',
       exportedAt: new Date().toISOString(),
-      targetDriveEmail: config.targetDriveEmail,
+      targetDriveEmail: activeEmail,
       targetDriveFolderUrl: config.googleDriveFolderUrl,
       stats,
       records,
@@ -236,9 +375,10 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
     a.download = 'NQAS_2026_PHC_Bhada_Full_Backup.json';
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMsg(
-      'Full 2026 NQAS Evidence Backup JSON downloaded (ready to upload to any Google Drive account).'
-    );
+    setStatusMsg({
+      type: 'success',
+      text: 'Full 2026 NQAS Evidence Backup JSON downloaded.',
+    });
   };
 
   const handleDownloadReadme = () => {
@@ -250,9 +390,10 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
     a.download = 'README.md';
     a.click();
     URL.revokeObjectURL(url);
-    setStatusMsg(
-      'GitHub Repository README.md with 2026 NQAS progress table downloaded.'
-    );
+    setStatusMsg({
+      type: 'success',
+      text: 'GitHub Repository README.md with 2026 NQAS progress table downloaded.',
+    });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -263,35 +404,42 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
       const parsed = JSON.parse(text);
       if (parsed && typeof parsed.filesByPoint === 'object') {
         await onImportArchive(parsed.filesByPoint);
-        setStatusMsg(
-          'Successfully restored 2026 NQAS evidence archive from your Google Drive backup.'
-        );
+        setStatusMsg({
+          type: 'success',
+          text: 'Successfully restored 2026 NQAS evidence archive from backup.',
+        });
       } else {
-        setStatusMsg('Invalid backup file format.');
+        setStatusMsg({ type: 'error', text: 'Invalid backup file format.' });
       }
     } catch {
-      setStatusMsg('Failed to parse backup JSON file.');
+      setStatusMsg({ type: 'error', text: 'Failed to parse backup JSON file.' });
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-3 md:p-4"
+      className="fixed inset-0 z-50 bg-slate-900/75 flex items-center justify-center p-2 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cloud-github-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-4 md:px-6 py-4 border-b border-slate-200 bg-slate-50">
+      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between px-4 md:px-6 py-3.5 border-b border-slate-200 bg-slate-50">
           <div>
             <h2
               id="cloud-github-modal-title"
               className="text-sm md:text-base font-bold text-slate-900"
             >
-              Use Any Google Drive Account (दुसरे Google Drive खाते निवडा / जोडा) — वर्ष २०२६
+              Google Drive Direct Upload Setup — {activeEmail} (वर्ष २०२६)
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Connect any Gmail / Google Drive account or shared Drive folder without Firebase (Mobile &amp; PC)
+              Hardcoded Target Drive:{' '}
+              <strong className="font-mono text-blue-900">{activeEmail}</strong> · Folder:{' '}
+              <strong className="font-mono text-slate-800">
+                {DEFAULT_DRIVE_ROOT_FOLDER_NAME}
+              </strong>{' '}
+              (No Firebase required)
             </p>
           </div>
           <button
@@ -305,127 +453,269 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
         </div>
 
         <div className="p-4 md:p-6 overflow-y-auto space-y-5">
-          {statusMsg && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md flex items-center gap-2 text-xs font-medium text-emerald-800">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span>{statusMsg}</span>
+          {/* Diagnostic / Why Uploaded Files Are Not Showing Banner */}
+          {!isLiveConnected ? (
+            <div className="p-4 bg-amber-50 border-2 border-amber-300 rounded-lg space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h3 className="text-xs md:text-sm font-bold text-amber-950">
+                    Why uploaded files are not showing in {activeEmail}&apos;s Google Drive yet (महत्त्वाची सूचना):
+                  </h3>
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Google Drive blocks websites from writing files into{' '}
+                    <strong className="font-mono">{activeEmail}</strong> unless you authorize
+                    either a <strong>30-second Google Apps Script Web App URL</strong> or a{' '}
+                    <strong>Google Drive OAuth Access Token</strong> under{' '}
+                    <strong className="font-mono">{activeEmail}</strong>. Currently{' '}
+                    <strong className="font-mono">{localOnlyCount}</strong> of{' '}
+                    <strong className="font-mono">{totalUploadedFiles}</strong> uploaded files
+                    are saved only in this browser.
+                  </p>
+                </div>
+              </div>
             </div>
-          )}
-
-          {/* Multi-Account Google Drive Switcher Strip */}
-          <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-lg space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-blue-700 shrink-0" />
-                <h3 className="text-xs md:text-sm font-bold text-blue-950">
-                  Google Drive Account Switcher (कोणतेही दुसरे Google Drive वापरा)
-                </h3>
+          ) : (
+            <div className="p-4 bg-emerald-50 border border-emerald-300 rounded-lg flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
+                <div>
+                  <div className="text-xs md:text-sm font-bold text-emerald-950">
+                    Direct Google Drive Bridge Configured for {activeEmail}
+                  </div>
+                  <div className="text-xs text-emerald-800">
+                    Synced on Drive: <strong className="font-mono">{cloudSyncedCount}</strong> ·
+                    Waiting in Browser:{' '}
+                    <strong className="font-mono">{localOnlyCount}</strong> · Target Folder:{' '}
+                    <strong className="font-mono">{DEFAULT_DRIVE_ROOT_FOLDER_NAME}</strong>
+                  </div>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={handlePrepareBlankOtherDrive}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded-md transition-colors cursor-pointer"
+                  disabled={isTestingDrive}
+                  onClick={handleTestAndVerifyDrive}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-white hover:bg-emerald-100 border border-emerald-400 rounded-md cursor-pointer"
                 >
-                  <UserPlus className="w-3.5 h-3.5" />
-                  <span>+ Switch to Other Google Drive</span>
-                </button>
-                <a
-                  href={accountChooserDriveUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors"
-                  title="Opens Google Account Chooser so you can sign into a different Gmail account"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Choose Other Google Account</span>
-                </a>
-              </div>
-            </div>
-
-            {/* Saved Google Drive Account Profiles */}
-            {config.savedDriveAccounts && config.savedDriveAccounts.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-slate-600">
-                  Saved Google Drive Profiles (Click to switch active Drive):
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {config.savedDriveAccounts.map((prof) => {
-                    const isCurrent =
-                      prof.label === config.targetDriveLabel &&
-                      prof.email === config.targetDriveEmail &&
-                      prof.folderUrl === config.googleDriveFolderUrl;
-                    return (
-                      <button
-                        key={prof.id}
-                        type="button"
-                        onClick={() => handleSelectSavedProfile(prof)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors cursor-pointer ${
-                          isCurrent
-                            ? 'bg-blue-700 text-white border-blue-700 font-bold'
-                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 font-medium'
-                        }`}
-                      >
-                        <HardDrive className="w-3.5 h-3.5" />
-                        <span>
-                          {prof.label}
-                          {prof.email ? ` (${prof.email})` : ''}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-blue-200/70">
-              <div className="text-xs text-slate-700">
-                Active Target Drive:{' '}
-                <strong className="text-blue-950 font-mono">
-                  {config.targetDriveEmail || config.targetDriveLabel || 'Any Chosen Google Drive'}
-                </strong>
-                {detectedFolderId && (
-                  <span className="ml-2 font-mono text-[11px] text-emerald-800">
-                    (Folder ID: {detectedFolderId})
+                  <Play className="w-3.5 h-3.5" />
+                  <span>
+                    {isTestingDrive ? 'Testing...' : 'Test & Create Folder in Drive'}
                   </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={accountDriveOpenUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded-md transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Active Drive Folder</span>
-                </a>
+                </button>
                 <button
                   type="button"
                   disabled={isBatchSyncing}
                   onClick={handleBatchSyncAllToDrive}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                   <span>
                     {isBatchSyncing
-                      ? 'Syncing to Drive...'
-                      : `Upload All Files to This Drive (${totalUploadedFiles})`}
+                      ? 'Uploading to Drive...'
+                      : `Push All ${totalUploadedFiles} Files to Drive Now`}
                   </span>
                 </button>
               </div>
             </div>
+          )}
+
+          {/* Action Feedback Message */}
+          {statusMsg && (
+            <div
+              className={`p-3.5 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs font-medium ${
+                statusMsg.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  : statusMsg.type === 'warning'
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-red-50 border-red-300 text-red-900'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                {statusMsg.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-700" />
+                )}
+                <span>{statusMsg.text}</span>
+              </div>
+              {statusMsg.folderUrl && (
+                <a
+                  href={statusMsg.folderUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 font-bold text-emerald-900 bg-white border border-emerald-300 rounded hover:bg-emerald-100"
+                >
+                  <span>Open Folder in {activeEmail} Drive</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* STEP-BY-STEP 30-SECOND SETUP WIZARD FOR NHPBHADA@GMAIL.COM */}
+          <div className="p-4 bg-blue-50/70 border border-blue-200 rounded-lg space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs md:text-sm font-bold text-blue-950">
+                30-Second Setup so Every Upload Appears Inside {activeEmail}&apos;s Google Drive:
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopyAppsScript}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Step 1: Copy Script for {activeEmail}</span>
+                </button>
+                <a
+                  href={`https://accounts.google.com/AccountChooser?Email=${encodeURIComponent(
+                    activeEmail
+                  )}&continue=https://script.google.com`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-blue-900 bg-white hover:bg-blue-50 border border-blue-300 rounded-md"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Step 2: Open script.google.com ({activeEmail})</span>
+                </a>
+              </div>
+            </div>
+
+            <ol className="list-decimal list-inside text-xs text-slate-800 space-y-1.5 bg-white p-3 rounded border border-blue-200">
+              <li>
+                Click <strong>&ldquo;Step 1: Copy Script&rdquo;</strong> above, then click{' '}
+                <strong>&ldquo;Step 2: Open script.google.com&rdquo;</strong> and sign in with{' '}
+                <strong className="font-mono text-blue-900">{activeEmail}</strong>.
+              </li>
+              <li>
+                Click <strong>New Project</strong>, paste the copied code into{' '}
+                <code className="font-mono bg-slate-100 px-1 rounded">Code.gs</code>, and press{' '}
+                <strong>Save (Ctrl+S)</strong>.
+              </li>
+              <li>
+                <strong className="text-red-700">CRITICAL STEP:</strong> At the top toolbar,
+                keep <code className="font-mono bg-amber-100 px-1 rounded">setupAndAuthorizeDrive</code>{' '}
+                selected and click <strong>Run</strong> once → Click{' '}
+                <em>Review permissions → {activeEmail} → Advanced → Go to project → Allow</em>.
+                (This immediately creates the{' '}
+                <strong className="font-mono">{DEFAULT_DRIVE_ROOT_FOLDER_NAME}</strong> folder in
+                your Google Drive!)
+              </li>
+              <li>
+                Click <strong>Deploy → New deployment</strong> → Select type:{' '}
+                <strong>Web app</strong> → Set <em>Execute as:</em>{' '}
+                <strong>Me ({activeEmail})</strong> and <em>Who has access:</em>{' '}
+                <strong>Anyone</strong> → Click <strong>Deploy</strong>.
+              </li>
+              <li>
+                Copy the <strong>Web App URL</strong> (
+                <code className="font-mono text-[11px]">
+                  https://script.google.com/macros/s/.../exec
+                </code>
+                ), paste it in the box below, and click{' '}
+                <strong>&ldquo;Test &amp; Push All Files to Google Drive&rdquo;</strong>!
+              </li>
+            </ol>
+
+            {/* Toggleable Script Code Preview */}
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowScriptCode((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-800 hover:underline cursor-pointer"
+              >
+                <Code2 className="w-3.5 h-3.5" />
+                <span>
+                  {showScriptCode
+                    ? 'Hide Google Apps Script Code (Code.gs)'
+                    : 'View Google Apps Script Code (Code.gs)'}
+                </span>
+              </button>
+              {showScriptCode && (
+                <pre className="mt-2 p-3 bg-slate-900 text-slate-100 rounded text-[11px] font-mono overflow-x-auto max-h-44">
+                  {getDirectGoogleDriveAppsScriptCode(detectedFolderId, activeEmail)}
+                </pre>
+              )}
+            </div>
           </div>
 
-          {/* Configure Other Google Drive Account & Folder Form */}
+          {/* Connection Form: Web App URL OR Direct OAuth Access Token */}
           <form onSubmit={handleSaveConfig} className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="md:col-span-2 p-3.5 bg-slate-50 border border-slate-300 rounded-lg space-y-2">
+                <label
+                  htmlFor="apps-script-url"
+                  className="block text-xs font-bold text-slate-900"
+                >
+                  Option A (Permanent 24/7 Bridge): Paste Google Apps Script Web App URL from{' '}
+                  <span className="font-mono text-blue-800">{activeEmail}</span>
+                </label>
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <input
+                    id="apps-script-url"
+                    type="url"
+                    value={config.googleAppsScriptUrl}
+                    onChange={(e) =>
+                      setConfig({ ...config, googleAppsScriptUrl: e.target.value })
+                    }
+                    className="flex-1 w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
+                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                  />
+                  <button
+                    type="button"
+                    disabled={isTestingDrive}
+                    onClick={handleTestAndVerifyDrive}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>
+                      {isTestingDrive ? 'Verifying...' : 'Test & Create Folder in Drive'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-2 p-3.5 bg-slate-50 border border-slate-300 rounded-lg space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="google-access-token"
+                    className="flex items-center gap-1.5 text-xs font-bold text-slate-900"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>
+                      Option B (Instant Direct Google Drive API v3): Paste OAuth Access Token for{' '}
+                      <span className="font-mono text-blue-800">{activeEmail}</span>
+                    </span>
+                  </label>
+                  <a
+                    href="https://developers.google.com/oauthplayground/#step1&apisSelect=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file&url=https%3A%2F%2F&content_type=application%2Fjson&http_method=GET&useDefaultOauthCred=checked&oauthEndpointSelect=Google&include_granted_scopes=true"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-800 hover:underline"
+                  >
+                    <span>Get 1-Click Drive Token from Google OAuth Playground</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <input
+                  id="google-access-token"
+                  type="password"
+                  value={config.googleAccessToken || ''}
+                  onChange={(e) =>
+                    setConfig({ ...config, googleAccessToken: e.target.value })
+                  }
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
+                  placeholder="ya29.a0AX... (Optional if Web App URL is used above — uploads directly via googleapis.com/upload/drive/v3/files)"
+                />
+              </div>
+
               <div>
                 <label
                   htmlFor="target-drive-email"
                   className="block text-xs font-bold text-slate-800 mb-1"
                 >
-                  Other Google Drive Email / Account (दुसरा Google Drive ईमेल)
+                  Target Google Drive Email (Hardcoded Default: nhpbhada@gmail.com)
                 </label>
                 <input
                   id="target-drive-email"
@@ -435,40 +725,16 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                     setConfig({ ...config, targetDriveEmail: e.target.value })
                   }
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
-                  placeholder="Enter any other Gmail (e.g. your.other.drive@gmail.com)"
-                />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  All Drive links &amp; uploads will automatically route to this Google account.
-                </p>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="target-drive-label"
-                  className="block text-xs font-bold text-slate-800 mb-1"
-                >
-                  Drive Profile Name (खात्याचे नाव)
-                </label>
-                <input
-                  id="target-drive-label"
-                  type="text"
-                  value={config.targetDriveLabel}
-                  onChange={(e) =>
-                    setConfig({ ...config, targetDriveLabel: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-700"
-                  placeholder="e.g. PHC Bhada Secondary Drive / Personal Drive"
+                  placeholder="nhpbhada@gmail.com"
                 />
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label
                   htmlFor="drive-folder-url"
                   className="block text-xs font-bold text-slate-800 mb-1"
                 >
-                  Other Google Drive Folder Link or Folder ID (फोल्डर लिंक किंवा ID)
+                  Specific Google Drive Folder Link or Folder ID (Optional)
                 </label>
                 <input
                   id="drive-folder-url"
@@ -483,108 +749,71 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                     });
                   }}
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
-                  placeholder="https://drive.google.com/drive/folders/1AbCdEfG..."
+                  placeholder="Leave default to auto-create NQAS_2026_PHC_Bhada folder"
                 />
                 {detectedFolderId && (
                   <p className="text-[11px] font-mono text-emerald-700 mt-1">
-                    ✓ Detected Target Folder ID: {detectedFolderId}
+                    ✓ Active Folder ID: {detectedFolderId}
                   </p>
                 )}
               </div>
-
-              <div>
-                <label
-                  htmlFor="apps-script-url"
-                  className="block text-xs font-bold text-slate-800 mb-1"
-                >
-                  Direct Google Drive Web App URL from that Account (No Firebase)
-                </label>
-                <input
-                  id="apps-script-url"
-                  type="url"
-                  value={config.googleAppsScriptUrl}
-                  onChange={(e) =>
-                    setConfig({ ...config, googleAppsScriptUrl: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
-                  placeholder="https://script.google.com/macros/s/.../exec"
-                />
-              </div>
             </div>
 
-            {/* Expandable 30-second Script tailored to the user's Other Google Drive Account & Folder ID */}
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowScriptCode((v) => !v)}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-800 hover:underline cursor-pointer"
-                >
-                  <Code2 className="w-3.5 h-3.5" />
-                  <span>
-                    {showScriptCode
-                      ? 'Hide Script for Other Google Drive Account'
-                      : 'Get 30-Second Direct Upload Script for Your Other Google Drive Account'}
+            {/* Saved Google Drive Account Profiles */}
+            {config.savedDriveAccounts && config.savedDriveAccounts.length > 0 && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-blue-700" />
+                    <span>Saved Google Drive Profiles:</span>
                   </span>
-                </button>
-                <div className="flex items-center gap-2">
-                  <a
-                    href={`https://accounts.google.com/AccountChooser?${
-                      config.targetDriveEmail
-                        ? `Email=${encodeURIComponent(config.targetDriveEmail)}&`
-                        : ''
-                    }continue=https://script.google.com`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    <span>Open script.google.com in Other Account</span>
-                  </a>
-                  {showScriptCode && (
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleCopyAppsScript}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-800 bg-white border border-blue-300 rounded hover:bg-blue-50 cursor-pointer"
+                      onClick={handleSaveAsNewDriveProfile}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-800 bg-white border border-blue-300 rounded hover:bg-blue-50 cursor-pointer"
                     >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Script</span>
+                      <UserPlus className="w-3 h-3" />
+                      <span>Save Current as Profile</span>
                     </button>
-                  )}
+                    <a
+                      href={accountChooserDriveUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Open {activeEmail} Drive</span>
+                    </a>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {config.savedDriveAccounts.map((prof) => {
+                    const isCurrent = prof.email === config.targetDriveEmail;
+                    return (
+                      <button
+                        key={prof.id}
+                        type="button"
+                        onClick={() => handleSelectSavedProfile(prof)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                          isCurrent
+                            ? 'bg-blue-700 text-white border-blue-700 font-bold'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50 font-medium'
+                        }`}
+                      >
+                        <HardDrive className="w-3 h-3" />
+                        <span>
+                          {prof.label} ({prof.email || HARDCODED_DRIVE_EMAIL})
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
+            )}
 
-              {showScriptCode && (
-                <pre className="p-3 bg-slate-900 text-slate-100 rounded text-[11px] font-mono overflow-x-auto max-h-48">
-                  {getDirectGoogleDriveAppsScriptCode(
-                    detectedFolderId,
-                    config.targetDriveEmail
-                  )}
-                </pre>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-              <div>
-                <label
-                  htmlFor="github-repo-url"
-                  className="block text-xs font-bold text-slate-800 mb-1"
-                >
-                  GitHub Repository URL
-                </label>
-                <input
-                  id="github-repo-url"
-                  type="url"
-                  value={config.githubRepoUrl}
-                  onChange={(e) =>
-                    setConfig({ ...config, githubRepoUrl: e.target.value })
-                  }
-                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-700 font-mono"
-                  placeholder="https://github.com/phc-bhada/nqas-2026"
-                />
-              </div>
-
-              <label className="flex items-center gap-2.5 pt-4 text-xs font-semibold text-slate-800 cursor-pointer">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={config.autoUploadToDrive}
@@ -594,28 +823,33 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                   className="w-4 h-4 rounded border-slate-300 text-blue-700"
                 />
                 <span>
-                  Auto-upload every new PDF &amp; Photo to this Google Drive
+                  Auto-upload every new PDF &amp; Photo to {activeEmail} Google Drive
                 </span>
               </label>
-            </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={handleSaveAsNewDriveProfile}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md transition-colors cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>Save as New Drive Account Profile</span>
-              </button>
-
-              <button
-                type="submit"
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer"
-              >
-                <FolderSync className="w-4 h-4" />
-                <span>Save &amp; Use This Google Drive</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isBatchSyncing}
+                  onClick={handleBatchSyncAllToDrive}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
+                >
+                  <HardDrive className="w-4 h-4" />
+                  <span>
+                    {isBatchSyncing
+                      ? 'Uploading All Files...'
+                      : `Push All ${totalUploadedFiles} Files to ${activeEmail} Drive`}
+                  </span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={isTestingDrive}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer"
+                >
+                  <FolderSync className="w-4 h-4" />
+                  <span>Save &amp; Verify Drive Connection</span>
+                </button>
+              </div>
             </div>
           </form>
 
@@ -631,7 +865,7 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                 <span>Download Drive Archive (.json)</span>
               </div>
               <p className="text-xs text-slate-600">
-                Export all uploaded PDFs, photos, and 279 point statuses to upload into any Google Drive account.
+                Export all uploaded PDFs, photos, and 279 point statuses as a backup file.
               </p>
             </button>
 
@@ -645,17 +879,17 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                 <span>Export GitHub README.md</span>
               </div>
               <p className="text-xs text-slate-600">
-                Generate a Markdown report of completed vs. remaining points (राहिलेले मुद्दे) for GitHub.
+                Generate a Markdown report of completed vs. remaining points (राहिलेले मुद्दे).
               </p>
             </button>
 
             <label className="flex flex-col items-start p-3.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg text-left transition-colors cursor-pointer">
               <div className="flex items-center gap-2 font-bold text-xs text-emerald-800 mb-1">
                 <Upload className="w-4 h-4" />
-                <span>Load from Any Google Drive (.json)</span>
+                <span>Restore Drive Backup (.json)</span>
               </div>
               <p className="text-xs text-slate-600">
-                Restore an NQAS 2026 archive downloaded from any Google Drive account on Mobile or PC.
+                Restore an NQAS 2026 archive downloaded from Google Drive on Mobile or PC.
               </p>
               <input
                 type="file"
@@ -693,7 +927,10 @@ export const CloudGitHubModal: React.FC<CloudGitHubModalProps> = ({
                   onClick={async () => {
                     await onResetAllEvidence();
                     setConfirmClear(false);
-                    setStatusMsg('All uploaded evidence files have been cleared.');
+                    setStatusMsg({
+                      type: 'warning',
+                      text: 'All uploaded evidence files have been cleared from browser storage.',
+                    });
                   }}
                   className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer"
                 >

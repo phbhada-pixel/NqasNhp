@@ -120,3 +120,43 @@ test('extractDriveFolderId and buildAccountAwareDriveUrl support switching to an
   assert.ok(chooserUrl.includes('Email=other.account%40gmail.com'));
 });
 
+test('uploadToGoogleDriveDirect does not fake upload when Drive Bridge is not connected and script includes setupAndAuthorizeDrive', async () => {
+  const {
+    uploadToGoogleDriveDirect,
+    getDirectGoogleDriveAppsScriptCode,
+    hasLiveGoogleDriveConnection,
+  } = await import('./directDriveService');
+
+  assert.equal(
+    hasLiveGoogleDriveConnection({ googleAppsScriptUrl: '', googleAccessToken: '' }),
+    false
+  );
+  assert.equal(
+    hasLiveGoogleDriveConnection({
+      googleAppsScriptUrl: 'https://script.google.com/macros/s/AKfycb123/exec',
+      googleAccessToken: '',
+    }),
+    true
+  );
+
+  const res = await uploadToGoogleDriveDirect({
+    appsScriptUrl: '',
+    googleAccessToken: '',
+    targetDriveEmail: 'nhpbhada@gmail.com',
+    fileName: 'RR-001_Evidence_2026.pdf',
+    mimeType: 'application/pdf',
+    dataUrl: 'data:application/pdf;base64,JVBERi0=',
+    recordNo: 'ME A4.1',
+    rrNo: 'RR-001',
+  });
+  assert.equal(res.success, false);
+  assert.equal(res.mode, 'not-connected');
+  assert.ok(res.message.includes('nhpbhada@gmail.com'));
+
+  const code = getDirectGoogleDriveAppsScriptCode('', 'nhpbhada@gmail.com');
+  assert.ok(code.includes('function setupAndAuthorizeDrive()'));
+  assert.ok(code.includes('nhpbhada@gmail.com'));
+  assert.ok(code.includes('testAndCreateRootFolder'));
+});
+
+

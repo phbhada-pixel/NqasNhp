@@ -44,6 +44,7 @@ import {
   saveRecordsMeta,
 } from './utils/storageService';
 import {
+  hasLiveGoogleDriveConnection,
   shareOrSaveFileToDrive,
   uploadToGoogleDriveDirect,
 } from './utils/directDriveService';
@@ -144,6 +145,15 @@ export default function App() {
     return records[0];
   }, [records, selectedRecordNo]);
 
+  const isDriveConnected = useMemo(
+    () =>
+      hasLiveGoogleDriveConnection({
+        googleAppsScriptUrl: cloudConfig.googleAppsScriptUrl,
+        googleAccessToken: cloudConfig.googleAccessToken,
+      }),
+    [cloudConfig.googleAppsScriptUrl, cloudConfig.googleAccessToken]
+  );
+
   const handleUpdateRecordMeta = (
     recordNo: string,
     updates: Partial<
@@ -162,6 +172,8 @@ export default function App() {
     fileList: FileList
   ) => {
     const newFiles: EvidenceFile[] = [];
+    let uploadedToDriveCount = 0;
+    let lastDriveMessage = '';
 
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
@@ -192,16 +204,11 @@ export default function App() {
         storageLocation: 'local-indexeddb',
       };
 
-      // If user configured Direct Google Drive Apps Script URL (No Firebase), auto-upload directly
-      if (
-        cloudConfig.autoUploadToDrive &&
-        cloudConfig.googleAppsScriptUrl &&
-        cloudConfig.googleAppsScriptUrl
-          .trim()
-          .startsWith('https://script.google.com/macros/s/')
-      ) {
+      // If user configured Direct Google Drive Apps Script URL or OAuth Access Token, auto-upload directly
+      if (cloudConfig.autoUploadToDrive && isDriveConnected) {
         const driveRes = await uploadToGoogleDriveDirect({
           appsScriptUrl: cloudConfig.googleAppsScriptUrl,
+          googleAccessToken: cloudConfig.googleAccessToken,
           googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
           googleDriveFolderId: cloudConfig.googleDriveFolderId,
           targetDriveEmail: cloudConfig.targetDriveEmail,
@@ -211,9 +218,11 @@ export default function App() {
           recordNo: point.recordNo,
           rrNo: point.rrNo,
         });
+        lastDriveMessage = driveRes.message;
         if (driveRes.success) {
           evidence.storageLocation = 'cloud-drive';
           evidence.remoteUrl = driveRes.driveViewUrl;
+          uploadedToDriveCount++;
         }
       }
 
@@ -226,9 +235,17 @@ export default function App() {
         ...prev,
         [point.id]: [...(prev[point.id] || []), ...newFiles],
       }));
-      setBannerNotice(
-        `Uploaded ${newFiles.length} file(s) for ${point.recordNo} · ${point.rrNo} (Year 2026). Tap "Drive" to save or preview directly in your selected Google Drive.`
-      );
+      if (uploadedToDriveCount > 0) {
+        setBannerNotice(lastDriveMessage);
+      } else {
+        setBannerNotice(
+          `Saved ${newFiles.length} file(s) in browser storage for ${point.recordNo} · ${point.rrNo}. To make uploaded files appear inside ${
+            cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'
+          }'s Google Drive, click "Drive (${
+            cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'
+          })" to connect the 30-second Drive Bridge!`
+        );
+      }
     }
   };
 
@@ -242,17 +259,40 @@ export default function App() {
       : createSampleEvidencePhoto(point, '2026');
     const ext = isPdf ? 'pdf' : 'png';
     const safeRr = point.rrNo.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const fileName = `${safeRr}_Evidence_2026.${ext}`;
+    const mimeType: EvidenceFile['mimeType'] = isPdf ? 'application/pdf' : 'image/png';
 
     const evidence: EvidenceFile = {
       id: `sample_${point.id}_${Date.now()}`,
       pointId: point.id,
-      name: `${safeRr}_Evidence_2026.${ext}`,
-      mimeType: isPdf ? 'application/pdf' : 'image/png',
+      name: fileName,
+      mimeType,
       sizeBytes: Math.round(dataUrl.length * 0.75),
       dataUrl,
       uploadedAt: new Date().toISOString(),
       storageLocation: 'local-indexeddb',
     };
+
+    let driveMsg = '';
+    if (cloudConfig.autoUploadToDrive && isDriveConnected) {
+      const driveRes = await uploadToGoogleDriveDirect({
+        appsScriptUrl: cloudConfig.googleAppsScriptUrl,
+        googleAccessToken: cloudConfig.googleAccessToken,
+        googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
+        googleDriveFolderId: cloudConfig.googleDriveFolderId,
+        targetDriveEmail: cloudConfig.targetDriveEmail,
+        fileName: `NQAS2026_${point.recordNo.replace(/\s+/g, '_')}_${point.rrNo}_${fileName}`,
+        mimeType,
+        dataUrl,
+        recordNo: point.recordNo,
+        rrNo: point.rrNo,
+      });
+      if (driveRes.success) {
+        evidence.storageLocation = 'cloud-drive';
+        evidence.remoteUrl = driveRes.driveViewUrl;
+        driveMsg = driveRes.message;
+      }
+    }
 
     await saveEvidenceFileToDb(evidence);
     setFilesByPoint((prev) => ({
@@ -260,7 +300,10 @@ export default function App() {
       [point.id]: [...(prev[point.id] || []), evidence],
     }));
     setBannerNotice(
-      `Added 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo}). Click "Combined PDF" or "Drive" to view/save.`
+      driveMsg ||
+        `Added 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo}). Click "Push to Drive" to upload into ${
+          cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'
+        }'s Google Drive.`
     );
   };
 
@@ -272,6 +315,7 @@ export default function App() {
       file,
       point,
       appsScriptUrl: cloudConfig.googleAppsScriptUrl,
+      googleAccessToken: cloudConfig.googleAccessToken,
       googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
       googleDriveFolderId: cloudConfig.googleDriveFolderId,
       targetDriveEmail: cloudConfig.targetDriveEmail,
@@ -293,45 +337,72 @@ export default function App() {
         };
       });
       setBannerNotice(res.message);
+    } else {
+      setBannerNotice(res.message);
+      setIsCloudModalOpen(true);
     }
   };
 
-  const handleSyncAllFilesToDrive = async () => {
+  const handleSyncAllFilesToDrive = async (overrideConfig?: CloudSyncConfig) => {
+    const activeCfg = overrideConfig || cloudConfig;
     const nextMap: Record<string, EvidenceFile[]> = {};
+    let uploadedCount = 0;
+    let failedCount = 0;
+    let lastMessage = '';
+    let folderUrl: string | undefined;
+
     for (const pt of allPoints) {
       const list = filesByPoint[pt.id] || [];
       if (list.length === 0) continue;
       const updatedList: EvidenceFile[] = [];
       for (const f of list) {
         const res = await uploadToGoogleDriveDirect({
-          appsScriptUrl: cloudConfig.googleAppsScriptUrl,
-          googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
-          googleDriveFolderId: cloudConfig.googleDriveFolderId,
-          targetDriveEmail: cloudConfig.targetDriveEmail,
+          appsScriptUrl: activeCfg.googleAppsScriptUrl,
+          googleAccessToken: activeCfg.googleAccessToken,
+          googleDriveFolderUrl: activeCfg.googleDriveFolderUrl,
+          googleDriveFolderId: activeCfg.googleDriveFolderId,
+          targetDriveEmail: activeCfg.targetDriveEmail,
           fileName: `NQAS2026_${pt.recordNo.replace(/\s+/g, '_')}_${pt.rrNo}_${f.name}`,
           mimeType: f.mimeType,
           dataUrl: f.dataUrl,
           recordNo: pt.recordNo,
           rrNo: pt.rrNo,
         });
-        const updated: EvidenceFile = {
-          ...f,
-          storageLocation: 'cloud-drive',
-          remoteUrl: res.driveViewUrl || cloudConfig.googleDriveFolderUrl,
-        };
-        await saveEvidenceFileToDb(updated);
-        updatedList.push(updated);
+        lastMessage = res.message;
+        if (res.driveFolderUrl) {
+          folderUrl = res.driveFolderUrl;
+        }
+        if (res.success) {
+          uploadedCount++;
+          const updated: EvidenceFile = {
+            ...f,
+            storageLocation: 'cloud-drive',
+            remoteUrl: res.driveViewUrl || activeCfg.googleDriveFolderUrl,
+          };
+          await saveEvidenceFileToDb(updated);
+          updatedList.push(updated);
+        } else {
+          failedCount++;
+          updatedList.push(f);
+        }
       }
       nextMap[pt.id] = updatedList;
     }
+
     setFilesByPoint(nextMap);
-    setBannerNotice(
-      `All uploaded 2026 PDFs and Photos synced for ${
-        cloudConfig.targetDriveEmail
-          ? `Google Drive (${cloudConfig.targetDriveEmail})`
-          : 'your selected Google Drive'
-      }.`
-    );
+    const summaryMsg =
+      uploadedCount > 0
+        ? `✓ Uploaded ${uploadedCount} NQAS 2026 file(s) directly to Google Drive (${
+            activeCfg.targetDriveEmail || 'nhpbhada@gmail.com'
+          }) → Folder "NQAS_2026_PHC_Bhada"!`
+        : lastMessage || 'No files were uploaded.';
+    setBannerNotice(summaryMsg);
+    return {
+      uploadedCount,
+      failedCount,
+      lastMessage: summaryMsg,
+      folderUrl,
+    };
   };
 
   const handleDeleteFile = async (fileId: string, pointId: string) => {
@@ -466,7 +537,7 @@ export default function App() {
             onClick={() => setIsCloudModalOpen(true)}
             className="py-1 text-emerald-800 hover:text-emerald-950 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Google Drive सेव्ह
+            Drive ({cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'})
           </button>
         </nav>
 
@@ -805,18 +876,30 @@ export default function App() {
 
           {/* Notification Banner */}
           {bannerNotice && (
-            <div className="no-print flex items-center justify-between gap-4 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-md text-xs text-blue-900">
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-blue-50 border border-blue-200 rounded-md text-xs text-blue-900">
               <div className="flex items-center gap-2 font-medium">
                 <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0" />
                 <span>{bannerNotice}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setBannerNotice(null)}
-                className="text-blue-700 hover:underline font-semibold shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {!isDriveConnected && (
+                  <button
+                    type="button"
+                    onClick={() => setIsCloudModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded cursor-pointer"
+                  >
+                    <HardDrive className="w-3.5 h-3.5" />
+                    <span>Connect {cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'} Drive</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setBannerNotice(null)}
+                  className="text-blue-700 hover:underline font-semibold cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
           )}
 
@@ -869,9 +952,7 @@ export default function App() {
                     >
                       <HardDrive className="w-3.5 h-3.5" />
                       <span>
-                        {cloudConfig.targetDriveEmail
-                          ? `Drive: ${cloudConfig.targetDriveEmail} (Change)`
-                          : 'Use Other Google Drive (दुसरे Drive जोडा)'}
+                        Google Drive: {cloudConfig.targetDriveEmail || 'nhpbhada@gmail.com'}
                       </span>
                     </button>
                   </div>
@@ -1239,11 +1320,19 @@ export default function App() {
                                       onClick={() =>
                                         handleSaveSingleFileToDrive(file, pt)
                                       }
-                                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded cursor-pointer"
-                                      title="Save directly to Google Drive"
+                                      className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded border cursor-pointer ${
+                                        file.storageLocation === 'cloud-drive'
+                                          ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                                          : 'text-amber-900 bg-amber-50 hover:bg-amber-100 border-amber-300'
+                                      }`}
+                                      title="Upload directly to nhpbhada@gmail.com Google Drive"
                                     >
                                       <HardDrive className="w-3 h-3" />
-                                      <span>Drive</span>
+                                      <span>
+                                        {file.storageLocation === 'cloud-drive'
+                                          ? '✓ On Drive'
+                                          : 'Push to Drive'}
+                                      </span>
                                     </button>
                                     <button
                                       type="button"
@@ -1523,11 +1612,19 @@ export default function App() {
                                               onClick={() =>
                                                 handleSaveSingleFileToDrive(file, pt)
                                               }
-                                              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded cursor-pointer"
-                                              title="Save or upload directly to Google Drive (No Firebase)"
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded border cursor-pointer ${
+                                                file.storageLocation === 'cloud-drive'
+                                                  ? 'text-emerald-900 bg-emerald-100 border-emerald-400'
+                                                  : 'text-amber-900 bg-amber-50 hover:bg-amber-100 border-amber-300'
+                                              }`}
+                                              title="Upload directly to nhpbhada@gmail.com Google Drive (No Firebase)"
                                             >
                                               <HardDrive className="w-3 h-3" />
-                                              <span>Drive</span>
+                                              <span>
+                                                {file.storageLocation === 'cloud-drive'
+                                                  ? '✓ On Drive'
+                                                  : 'Push to Drive'}
+                                              </span>
                                             </button>
                                             {file.remoteUrl && (
                                               <a
@@ -1755,9 +1852,11 @@ export default function App() {
           onlyPointId={combinedModalTarget.onlyPointId}
           filesByPoint={filesByPoint}
           appsScriptUrl={cloudConfig.googleAppsScriptUrl}
+          googleAccessToken={cloudConfig.googleAccessToken}
           googleDriveFolderUrl={cloudConfig.googleDriveFolderUrl}
           googleDriveFolderId={cloudConfig.googleDriveFolderId}
           targetDriveEmail={cloudConfig.targetDriveEmail}
+          onOpenDriveSetup={() => setIsCloudModalOpen(true)}
           onClose={() => setCombinedModalTarget(null)}
         />
       )}

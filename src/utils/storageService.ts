@@ -6,7 +6,10 @@ const DB_VERSION = 1;
 const FILES_STORE = 'evidence_files';
 const RECORDS_META_KEY = 'nqas_2026_records_meta_v1';
 const SEEDED_FLAG_KEY = 'nqas_2026_initial_seed_v1';
-const CLOUD_CONFIG_KEY = 'nqas_2026_cloud_config_v1';
+const CLOUD_CONFIG_KEY = 'nqas_2026_cloud_config_nhpbhada_v2';
+
+export const HARDCODED_DRIVE_EMAIL = 'nhpbhada@gmail.com';
+export const HARDCODED_DRIVE_LABEL = 'NHP Bhada Official Drive (nhpbhada@gmail.com)';
 
 export interface GoogleDriveAccountProfile {
   id: string;
@@ -26,6 +29,9 @@ export interface CloudSyncConfig {
   googleDriveFolderUrl: string;
   googleDriveFolderId: string;
   googleAppsScriptUrl: string;
+  googleAccessToken: string;
+  googleClientId: string;
+  isDriveVerified: boolean;
   autoUploadToDrive: boolean;
   savedDriveAccounts: GoogleDriveAccountProfile[];
   lastSyncedAt: string | null;
@@ -216,18 +222,21 @@ export function loadCloudConfig(): CloudSyncConfig {
     githubRepoUrl: 'https://github.com/phc-bhada/nqas-2026-misal-cover',
     githubBranch: 'main',
     githubToken: '',
-    targetDriveEmail: '',
-    targetDriveLabel: 'Custom Google Drive (NQAS 2026)',
-    googleDriveFolderUrl: 'https://drive.google.com/drive/my-drive',
+    targetDriveEmail: HARDCODED_DRIVE_EMAIL,
+    targetDriveLabel: HARDCODED_DRIVE_LABEL,
+    googleDriveFolderUrl: `https://drive.google.com/drive/my-drive?authuser=${HARDCODED_DRIVE_EMAIL}`,
     googleDriveFolderId: '',
     googleAppsScriptUrl: '',
+    googleAccessToken: '',
+    googleClientId: '',
+    isDriveVerified: false,
     autoUploadToDrive: true,
     savedDriveAccounts: [
       {
-        id: 'drive_custom_1',
-        label: 'Primary NQAS 2026 Drive',
-        email: '',
-        folderUrl: 'https://drive.google.com/drive/my-drive',
+        id: 'drive_nhpbhada_official',
+        label: HARDCODED_DRIVE_LABEL,
+        email: HARDCODED_DRIVE_EMAIL,
+        folderUrl: `https://drive.google.com/drive/my-drive?authuser=${HARDCODED_DRIVE_EMAIL}`,
         folderId: '',
         appsScriptUrl: '',
       },
@@ -243,6 +252,8 @@ export function loadCloudConfig(): CloudSyncConfig {
     return {
       ...defaults,
       ...parsed,
+      targetDriveEmail: parsed.targetDriveEmail || HARDCODED_DRIVE_EMAIL,
+      targetDriveLabel: parsed.targetDriveLabel || HARDCODED_DRIVE_LABEL,
       savedDriveAccounts:
         parsed.savedDriveAccounts && parsed.savedDriveAccounts.length > 0
           ? parsed.savedDriveAccounts
