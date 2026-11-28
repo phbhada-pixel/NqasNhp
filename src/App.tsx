@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   Upload,
@@ -22,6 +22,10 @@ import {
   ChevronRight,
   Save,
   RefreshCw,
+  Lock,
+  Unlock,
+  Loader2,
+  Cloud,
 } from 'lucide-react';
 import {
   EvidenceFile,
@@ -30,19 +34,33 @@ import {
   NqasReferencePoint,
 } from './data/nqasData';
 import {
+  DriveLockState,
+  DriveSyncStatus,
+  LockTargetType,
   PointStatusFilter,
+  UploadProgressSnapshot,
+  applyLockToggle,
   computeNqasStats,
+  computeUploadProgress,
   filterNqasPoints,
   getRecordProgress,
+  isFileLocked,
   isPointCompleted,
+  isPointLocked,
+  isRecordLocked,
+  normalizeSelectedFiles,
 } from './utils/nqasLogic';
 import {
   deleteEvidenceFileDirectlyFromDrive,
   downloadEvidenceFile,
+  getCurrentDriveSyncStatus,
   loadSavedFilesByPoint,
+  loadSavedLocks,
   loadSavedPointNotes,
   loadSavedRecordsMeta,
   purgeAllLocalBrowserStorage,
+  subscribeDriveSyncStatus,
+  syncLockStateDirectlyToDrive,
   syncPointNoteDirectlyToDrive,
   syncRecordMetaDirectlyToDrive,
   syncStateDirectlyFromDrive,
@@ -53,6 +71,7 @@ import { MisalCoverSheet2026 } from './components/MisalCoverSheet2026';
 import { CombinedPdfModal } from './components/CombinedPdfModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { NqasAnalyticsSection } from './components/NqasAnalyticsSection';
+import { SafeDeleteModal } from './components/SafeDeleteModal';
 
 type ActiveTab = 'checklist' | 'pending' | 'misal-cover' | 'original-pdf';
 type DeviceViewMode = 'auto' | 'pc-table' | 'mobile-cards';
@@ -96,6 +115,7 @@ export default function App() {
   const [pointNotes, setPointNotes] = useState<Record<string, string>>(() =>
     loadSavedPointNotes()
   );
+  const [locks, setLocks] = useState<DriveLockState>(() => loadSavedLocks());
   const [isLoadingDb, setIsLoadingDb] = useState(true);
 
   // 3-Level Hierarchical Cascade State: Area (A-H) -> Point (ME Record) -> Sub-Point & RR
@@ -120,9 +140,23 @@ export default function App() {
     file: EvidenceFile;
     point: NqasReferencePoint;
   } | null>(null);
-  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const [safeDeleteTarget, setSafeDeleteTarget] = useState<{
+    file: EvidenceFile;
+    point: NqasReferencePoint;
+  } | null>(null);
+  const [isDeletingFile, setIsDeletingFile] = useState(false);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [driveSyncStatus, setDriveSyncStatus] = useState<DriveSyncStatus>(() =>
+    getCurrentDriveSyncStatus()
+  );
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressSnapshot | null>(null);
+  const uploadRunIdRef = useRef(0);
+
+  useEffect(() => {
+    const unsubscribe = subscribeDriveSyncStatus(setDriveSyncStatus);
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     try {
@@ -148,6 +182,7 @@ export default function App() {
       setFilesByPoint(synced.filesByPoint);
       setRecords(synced.records);
       setPointNotes(synced.pointNotes);
+      setLocks(synced.locks);
       if (showNotice) {
         setBannerNotice('✓ सर्व डेटा व अपलोड केलेल्या PDF फाईल्स ताज्या केल्या (Synced).');
       }
@@ -167,6 +202,7 @@ export default function App() {
           setFilesByPoint(synced.filesByPoint);
           setRecords(synced.records);
           setPointNotes(synced.pointNotes);
+          setLocks(synced.locks);
           setIsLoadingDb(false);
         }
       })
@@ -186,6 +222,7 @@ export default function App() {
             setFilesByPoint(synced.filesByPoint);
             setRecords(synced.records);
             setPointNotes(synced.pointNotes);
+            setLocks(synced.locks);
           }
         })
         .catch(() => {});
@@ -349,12 +386,32 @@ export default function App() {
     pointNotes,
   ]);
 
+  const handleToggleLock = async (
+    targetType: LockTargetType,
+    targetId: string,
+    nextLocked: boolean,
+    label?: string
+  ) => {
+    setLocks((prev) => applyLockToggle(prev, targetType, targetId, nextLocked));
+    const syncedLocks = await syncLockStateDirectlyToDrive(targetType, targetId, nextLocked);
+    setLocks(syncedLocks);
+    setBannerNotice(
+      nextLocked
+        ? `🔒 ${label || targetId} लॉक केले (Protected).`
+        : `🔓 ${label || targetId} अनलॉक केले (Unlocked).`
+    );
+  };
+
   const handleUpdateRecordMeta = (
     recordNo: string,
     updates: Partial<
       Pick<NqasMisalRecord, 'department' | 'fileNo' | 'startDate' | 'endDate' | 'year'>
     >
   ) => {
+    if (isRecordLocked(recordNo, locks)) {
+      setBannerNotice(`🔒 ${recordNo} मिसल कव्हर लॉक आहे. बदल करण्यासाठी आधी अनलॉक करा.`);
+      return;
+    }
     setRecords((prev) =>
       prev.map((r) => (r.recordNo === recordNo ? { ...r, ...updates } : r))
     );
@@ -363,6 +420,10 @@ export default function App() {
   };
 
   const handleUpdatePointNote = (point: NqasReferencePoint, noteText: string) => {
+    if (isPointLocked(point.id, locks)) {
+      setBannerNotice(`🔒 ${point.recordNo} · ${point.rrNo} मुद्दा लॉक केलेला आहे.`);
+      return;
+    }
     setPointNotes((prev) => {
       const next = { ...prev };
       if (noteText.trim()) {
@@ -376,6 +437,10 @@ export default function App() {
   };
 
   const handleSavePointNoteExplicit = (point: NqasReferencePoint) => {
+    if (isPointLocked(point.id, locks)) {
+      setBannerNotice(`🔒 ${point.recordNo} · ${point.rrNo} मुद्दा लॉक केलेला आहे.`);
+      return;
+    }
     const currentText = pointNotes[point.id] || '';
     void syncPointNoteDirectlyToDrive(point.id, currentText, true);
     setBannerNotice(
@@ -385,59 +450,132 @@ export default function App() {
 
   const handleUploadFilesForPoint = async (
     point: NqasReferencePoint,
-    fileList: FileList
+    fileList: FileList | File[]
   ) => {
-    const newFiles: EvidenceFile[] = [];
-    setBannerNotice(
-      `Uploading and syncing ${fileList.length} file(s) for ${point.recordNo} · ${point.rrNo}...`
-    );
+    if (isPointLocked(point.id, locks)) {
+      setBannerNotice(`🔒 ${point.recordNo} · ${point.rrNo} लॉक आहे. अपलोड करण्यापूर्वी अनलॉक करा.`);
+      return;
+    }
+    // Snapshot into a plain Array BEFORE any await or input reset mutates live FileList
+    const files = normalizeSelectedFiles(fileList);
+    if (files.length === 0) return;
 
-    for (let i = 0; i < fileList.length; i++) {
-      const f = fileList[i];
-      const isPdf =
-        f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
-      const isPng = f.type === 'image/png' || f.name.toLowerCase().endsWith('.png');
-      const mimeType: EvidenceFile['mimeType'] = isPdf
-        ? 'application/pdf'
-        : isPng
-        ? 'image/png'
-        : 'image/jpeg';
+    const runId = ++uploadRunIdRef.current;
+    let completedCount = 0;
+    let failedCount = 0;
 
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(f);
-      });
-
-      const syncedEvidence = await uploadEvidenceFileDirectlyToDrive({
+    setUploadProgress(
+      computeUploadProgress({
         pointId: point.id,
         recordNo: point.recordNo,
         rrNo: point.rrNo,
-        fileName: f.name,
-        mimeType,
-        sizeBytes: f.size,
-        dataUrl,
-      });
+        totalFiles: files.length,
+        completedFiles: 0,
+        failedFiles: 0,
+        currentFileName: files[0].name,
+      })
+    );
+    setBannerNotice(
+      `${point.recordNo} · ${point.rrNo} साठी ${files.length} फाईल्स अपलोड व Google Drive वर सेव्ह होत आहेत...`
+    );
 
-      newFiles.push(syncedEvidence);
-    }
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      setUploadProgress(
+        computeUploadProgress({
+          pointId: point.id,
+          recordNo: point.recordNo,
+          rrNo: point.rrNo,
+          totalFiles: files.length,
+          completedFiles: completedCount,
+          failedFiles: failedCount,
+          currentFileName: f.name,
+        })
+      );
 
-    if (newFiles.length > 0) {
-      setFilesByPoint((prev) => ({
-        ...prev,
-        [point.id]: [...(prev[point.id] || []), ...newFiles],
-      }));
-      setBannerNotice(
-        `✓ ${point.recordNo} · ${point.rrNo} साठी ${newFiles.length} फाईल अपलोड व सेव्ह झाली (वर्ष 2026).`
+      try {
+        const isPdf =
+          f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+        const isPng = f.type === 'image/png' || f.name.toLowerCase().endsWith('.png');
+        const mimeType: EvidenceFile['mimeType'] = isPdf
+          ? 'application/pdf'
+          : isPng
+          ? 'image/png'
+          : 'image/jpeg';
+
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error || new Error('File read error'));
+          reader.readAsDataURL(f);
+        });
+
+        const syncedEvidence = await uploadEvidenceFileDirectlyToDrive({
+          pointId: point.id,
+          recordNo: point.recordNo,
+          rrNo: point.rrNo,
+          fileName: f.name,
+          mimeType,
+          sizeBytes: f.size,
+          dataUrl,
+        });
+
+        completedCount += 1;
+        setFilesByPoint((prev) => {
+          const existing = (prev[point.id] || []).filter(
+            (item) => item.id !== syncedEvidence.id
+          );
+          return {
+            ...prev,
+            [point.id]: [...existing, syncedEvidence],
+          };
+        });
+      } catch {
+        failedCount += 1;
+      }
+
+      setUploadProgress(
+        computeUploadProgress({
+          pointId: point.id,
+          recordNo: point.recordNo,
+          rrNo: point.rrNo,
+          totalFiles: files.length,
+          completedFiles: completedCount,
+          failedFiles: failedCount,
+          currentFileName: f.name,
+        })
       );
     }
+
+    if (completedCount > 0 && failedCount === 0) {
+      setBannerNotice(
+        `✓ ${point.recordNo} · ${point.rrNo} साठी ${completedCount}/${files.length} फाईल्स अपलोड व Google Drive वर सेव्ह झाल्या (वर्ष 2026).`
+      );
+    } else if (completedCount > 0 && failedCount > 0) {
+      setBannerNotice(
+        `⚠ ${point.recordNo} · ${point.rrNo}: ${completedCount}/${files.length} फाईल्स अपलोड झाल्या (${failedCount} फाईल्स अयशस्वी).`
+      );
+    } else {
+      setBannerNotice(
+        `⚠ ${point.recordNo} · ${point.rrNo} साठी फाईल्स अपलोड करताना त्रुटी आली.`
+      );
+    }
+
+    setTimeout(() => {
+      if (uploadRunIdRef.current === runId) {
+        setUploadProgress(null);
+      }
+    }, 900);
   };
 
   const handleQuickSampleForPoint = async (
     point: NqasReferencePoint,
     type: 'pdf' | 'photo'
   ) => {
+    if (isPointLocked(point.id, locks)) {
+      setBannerNotice(`🔒 ${point.recordNo} · ${point.rrNo} लॉक आहे. अपलोड करण्यापूर्वी अनलॉक करा.`);
+      return;
+    }
     const isPdf = type === 'pdf';
     setBannerNotice(
       `Syncing 2026 ${isPdf ? 'PDF' : 'Photo'} evidence for ${point.recordNo} (${point.rrNo})...`
@@ -469,21 +607,41 @@ export default function App() {
     );
   };
 
-  const handleDeleteFile = async (fileId: string, pointId: string) => {
-    setFilesByPoint((prev) => {
-      const current = prev[pointId] || [];
-      const updated = current.filter((f) => f.id !== fileId);
-      const next = { ...prev };
-      if (updated.length === 0) {
-        delete next[pointId];
-      } else {
-        next[pointId] = updated;
+  const handleRequestSafeDelete = (file: EvidenceFile, point: NqasReferencePoint) => {
+    setSafeDeleteTarget({ file, point });
+  };
+
+  const handleConfirmSafeDelete = async (fileId: string, pointId: string) => {
+    if (isFileLocked(fileId, pointId, locks)) {
+      setBannerNotice('🔒 ही फाईल किंवा मुद्दा लॉक केलेला असल्यामुळे डिलीट करता येत नाही.');
+      return;
+    }
+    setIsDeletingFile(true);
+    try {
+      const deleted = await deleteEvidenceFileDirectlyFromDrive(fileId, pointId);
+      if (!deleted) {
+        setBannerNotice('🔒 ही फाईल लॉक केलेली असल्यामुळे डिलीट करता येत नाही.');
+        return;
       }
-      return next;
-    });
-    setDeletingFileId(null);
-    await deleteEvidenceFileDirectlyFromDrive(fileId, pointId);
-    setBannerNotice('फाईल काढून टाकली (Evidence file removed).');
+      setFilesByPoint((prev) => {
+        const current = prev[pointId] || [];
+        const updated = current.filter((f) => f.id !== fileId);
+        const next = { ...prev };
+        if (updated.length === 0) {
+          delete next[pointId];
+        } else {
+          next[pointId] = updated;
+        }
+        return next;
+      });
+      setSafeDeleteTarget(null);
+      if (previewTarget && previewTarget.file.id === fileId) {
+        setPreviewTarget(null);
+      }
+      setBannerNotice('✓ फाईल सुरक्षितपणे डिलीट केली (Evidence file moved to Trash).');
+    } finally {
+      setIsDeletingFile(false);
+    }
   };
 
   const openCombinedForPoint = (point: NqasReferencePoint) => {
@@ -586,6 +744,44 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
+          {driveSyncStatus !== 'idle' && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="drive-sync-status"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs sm:text-sm font-extrabold rounded-md border-2 whitespace-nowrap shrink-0 transition-all ${
+                driveSyncStatus === 'saving'
+                  ? 'text-amber-950 bg-amber-50 border-amber-300'
+                  : driveSyncStatus === 'saved'
+                  ? 'text-emerald-950 bg-emerald-50 border-emerald-400'
+                  : 'text-red-950 bg-red-50 border-red-300'
+              }`}
+              title={
+                driveSyncStatus === 'saving'
+                  ? 'Google Drive वर डेटा सेव्ह होत आहे...'
+                  : driveSyncStatus === 'saved'
+                  ? 'Google Drive वर डेटा सुरक्षित सेव्ह झाला'
+                  : 'Google Drive सिंक त्रुटी'
+              }
+            >
+              {driveSyncStatus === 'saving' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin text-amber-700 shrink-0" />
+                  <span>Saving...</span>
+                </>
+              ) : driveSyncStatus === 'saved' ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-700 shrink-0" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-700 shrink-0" />
+                  <span>Sync Error</span>
+                </>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => void runCloudSync(true, true)}
@@ -859,6 +1055,41 @@ export default function App() {
 
         {/* Right Main Content Viewport */}
         <main className="flex-1 min-w-0 p-3 md:p-6 space-y-4 md:space-y-5">
+          {/* Active Multi-File Upload Progress Banner */}
+          {uploadProgress && (
+            <div
+              data-testid="global-upload-progress"
+              className="no-print bg-blue-50 border-2 border-blue-400 rounded-lg px-4 py-3 space-y-2 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-sm md:text-base font-extrabold text-blue-950">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-700 shrink-0" />
+                  <span className="truncate">
+                    अपलोड प्रगती ({uploadProgress.recordNo} · {uploadProgress.rrNo}):{' '}
+                    {uploadProgress.currentFileName}
+                  </span>
+                </div>
+                <span className="font-mono tabular-nums shrink-0">
+                  {uploadProgress.completedFiles} / {uploadProgress.totalFiles} फाईल्स (
+                  {uploadProgress.percent}%)
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-valuenow={uploadProgress.percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Global upload progress"
+                className="w-full h-3 bg-blue-200 rounded-full overflow-hidden"
+              >
+                <div
+                  className="h-full bg-blue-700 transition-all duration-200"
+                  style={{ width: `${Math.max(4, uploadProgress.percent)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Notification Banner */}
           {bannerNotice && (
             <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-blue-50 border-2 border-blue-300 rounded-lg text-sm md:text-base font-extrabold text-blue-950">
@@ -1271,15 +1502,18 @@ export default function App() {
                       const ptFiles = filesByPoint[pt.id] || [];
                       const ptNote = pointNotes[pt.id] || '';
                       const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
+                      const ptLocked = isPointLocked(pt.id, locks);
                       const parentRecord =
                         records.find((r) => r.recordNo === pt.recordNo) || records[0];
 
                       return (
                         <div
                           key={pt.id}
-                          className="bg-white border-2 border-slate-300 rounded-xl p-4 space-y-4 shadow-xs"
+                          className={`bg-white border-2 rounded-xl p-4 space-y-4 shadow-xs ${
+                            ptLocked ? 'border-amber-400 bg-amber-50/20' : 'border-slate-300'
+                          }`}
                         >
-                          <div className="flex items-center justify-between gap-2 pb-3 border-b-2 border-slate-200">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-slate-200">
                             <div className="flex flex-wrap items-center gap-2">
                               <button
                                 type="button"
@@ -1296,18 +1530,64 @@ export default function App() {
                               </span>
                             </div>
 
-                            {completed ? (
-                              <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-md border-2 border-emerald-300">
-                                <CheckCircle2 className="w-5 h-5 shrink-0" />
-                                <span>पूर्ण ({ptFiles.length})</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-amber-900 bg-amber-50 px-3 py-1 rounded-md border-2 border-amber-300">
-                                <AlertCircle className="w-5 h-5 shrink-0" />
-                                <span>राहिलेला</span>
-                              </span>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                aria-pressed={ptLocked}
+                                aria-label={
+                                  ptLocked
+                                    ? `Unlock ${pt.recordNo} ${pt.rrNo}`
+                                    : `Lock ${pt.recordNo} ${pt.rrNo}`
+                                }
+                                onClick={() =>
+                                  void handleToggleLock(
+                                    'point',
+                                    pt.id,
+                                    !ptLocked,
+                                    `${pt.recordNo} · ${pt.rrNo}`
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1.5 text-sm font-extrabold px-3 py-1.5 rounded-md border-2 cursor-pointer transition-colors ${
+                                  ptLocked
+                                    ? 'text-amber-950 bg-amber-100 hover:bg-amber-200 border-amber-400'
+                                    : 'text-slate-800 bg-slate-100 hover:bg-slate-200 border-slate-300'
+                                }`}
+                              >
+                                {ptLocked ? (
+                                  <>
+                                    <Lock className="w-4 h-4 text-amber-800 shrink-0" />
+                                    <span>लॉक केलेले (अनलॉक करा)</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Unlock className="w-4 h-4 text-slate-700 shrink-0" />
+                                    <span>डेटा लॉक करा</span>
+                                  </>
+                                )}
+                              </button>
+
+                              {completed ? (
+                                <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-emerald-800 bg-emerald-50 px-3 py-1 rounded-md border-2 border-emerald-300">
+                                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                                  <span>पूर्ण ({ptFiles.length})</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 text-base font-extrabold text-amber-900 bg-amber-50 px-3 py-1 rounded-md border-2 border-amber-300">
+                                  <AlertCircle className="w-5 h-5 shrink-0" />
+                                  <span>राहिलेला</span>
+                                </span>
+                              )}
+                            </div>
                           </div>
+
+                          {ptLocked && (
+                            <div className="bg-amber-50 border-2 border-amber-300 rounded-lg px-3.5 py-2.5 flex items-center gap-2 text-sm font-extrabold text-amber-950">
+                              <Lock className="w-4 h-4 text-amber-800 shrink-0" />
+                              <span>
+                                हा मुद्दा लॉक केलेला आहे (बदल व डिलीट बंद). बदल करण्यासाठी वरील अनलॉक बटण दाबा.
+                              </span>
+                            </div>
+                          )}
 
                           <div className="space-y-3">
                             <div className="text-lg md:text-xl font-extrabold text-slate-950 leading-snug">
@@ -1349,14 +1629,19 @@ export default function App() {
                                   id={`mob-note-${pt.id}`}
                                   type="text"
                                   value={ptNote}
+                                  readOnly={ptLocked}
+                                  disabled={ptLocked}
                                   onChange={(e) => handleUpdatePointNote(pt, e.target.value)}
                                   placeholder="येथे माहिती, रजिस्टर क्र., दिनांक किंवा शेरा टाईप करा..."
-                                  className="flex-1 px-3 py-2 text-base font-bold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                                  className={`flex-1 px-3 py-2 text-base font-bold text-slate-950 border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700 ${
+                                    ptLocked ? 'bg-amber-50/70 cursor-not-allowed text-slate-700' : 'bg-white'
+                                  }`}
                                 />
                                 <button
                                   type="button"
+                                  disabled={ptLocked}
                                   onClick={() => handleSavePointNoteExplicit(pt)}
-                                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0"
+                                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed"
                                 >
                                   <Save className="w-4 h-4" />
                                   <span>माहिती सेव्ह करा</span>
@@ -1380,55 +1665,61 @@ export default function App() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                            <label
-                              htmlFor={`mob-upload-${pt.id}`}
-                              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
-                            >
-                              <Upload className="w-4 h-4" />
-                              <span>PDF / Photo अपलोड करा</span>
-                              <input
-                                id={`mob-upload-${pt.id}`}
-                                type="file"
-                                accept="application/pdf,image/jpeg,image/png"
-                                multiple
-                                className="sr-only"
-                                onChange={(e) => {
-                                  if (e.target.files && e.target.files.length > 0) {
-                                    handleUploadFilesForPoint(pt, e.target.files);
-                                    e.target.value = '';
-                                  }
-                                }}
-                              />
-                            </label>
+                            {!ptLocked && (
+                              <>
+                                <label
+                                  htmlFor={`mob-upload-${pt.id}`}
+                                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+                                >
+                                  <Upload className="w-4 h-4" />
+                                  <span>PDF / Photo अपलोड करा</span>
+                                  <input
+                                    id={`mob-upload-${pt.id}`}
+                                    type="file"
+                                    accept="application/pdf,image/jpeg,image/png"
+                                    multiple
+                                    className="sr-only"
+                                    onChange={(e) => {
+                                      const picked = normalizeSelectedFiles(e.target.files);
+                                      e.target.value = '';
+                                      if (picked.length > 0) {
+                                        void handleUploadFilesForPoint(pt, picked);
+                                      }
+                                    }}
+                                  />
+                                </label>
 
-                            <label
-                              htmlFor={`mob-camera-${pt.id}`}
-                              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md cursor-pointer"
-                            >
-                              <Camera className="w-4 h-4" />
-                              <span>कॅमेरा फोटो</span>
-                              <input
-                                id={`mob-camera-${pt.id}`}
-                                type="file"
-                                accept="image/*"
-                                capture="environment"
-                                className="sr-only"
-                                onChange={(e) => {
-                                  if (e.target.files && e.target.files.length > 0) {
-                                    handleUploadFilesForPoint(pt, e.target.files);
-                                    e.target.value = '';
-                                  }
-                                }}
-                              />
-                            </label>
+                                <label
+                                  htmlFor={`mob-camera-${pt.id}`}
+                                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md cursor-pointer"
+                                >
+                                  <Camera className="w-4 h-4" />
+                                  <span>कॅमेरा फोटो</span>
+                                  <input
+                                    id={`mob-camera-${pt.id}`}
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    className="sr-only"
+                                    onChange={(e) => {
+                                      const picked = normalizeSelectedFiles(e.target.files);
+                                      e.target.value = '';
+                                      if (picked.length > 0) {
+                                        void handleUploadFilesForPoint(pt, picked);
+                                      }
+                                    }}
+                                  />
+                                </label>
 
-                            <button
-                              type="button"
-                              onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
-                              className="px-3.5 py-2.5 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md cursor-pointer"
-                            >
-                              + Sample PDF
-                            </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
+                                  className="px-3.5 py-2.5 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md cursor-pointer"
+                                >
+                                  + Sample PDF
+                                </button>
+                              </>
+                            )}
 
                             {ptFiles.length > 0 && (
                               <button
@@ -1442,62 +1733,132 @@ export default function App() {
                             )}
                           </div>
 
+                          {uploadProgress && uploadProgress.pointId === pt.id && (
+                            <div className="bg-blue-50 border-2 border-blue-300 rounded-md p-3 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-sm font-extrabold text-blue-950">
+                                <span className="inline-flex items-center gap-1.5 truncate">
+                                  <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" />
+                                  <span className="truncate">{uploadProgress.currentFileName}</span>
+                                </span>
+                                <span className="font-mono tabular-nums shrink-0">
+                                  {uploadProgress.completedFiles}/{uploadProgress.totalFiles} ({uploadProgress.percent}%)
+                                </span>
+                              </div>
+                              <div
+                                role="progressbar"
+                                aria-valuenow={uploadProgress.percent}
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-label={`Upload progress for ${pt.rrNo}`}
+                                className="w-full h-2.5 bg-blue-200 rounded-full overflow-hidden"
+                              >
+                                <div
+                                  className="h-full bg-blue-700 transition-all duration-200"
+                                  style={{ width: `${Math.max(4, uploadProgress.percent)}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
                           {ptFiles.length > 0 && (
                             <div className="space-y-2 pt-2">
-                              {ptFiles.map((file) => (
-                                <div
-                                  key={file.id}
-                                  className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 border-2 border-slate-300 rounded-md text-sm md:text-base font-extrabold"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPreviewTarget({ file, point: pt })
-                                    }
-                                    className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
+                              {ptFiles.map((file) => {
+                                const fileLocked = isFileLocked(file.id, pt.id, locks);
+                                return (
+                                  <div
+                                    key={file.id}
+                                    className={`flex items-center justify-between gap-2 px-3.5 py-2.5 border-2 rounded-md text-sm md:text-base font-extrabold ${
+                                      fileLocked
+                                        ? 'bg-amber-50/70 border-amber-300'
+                                        : 'bg-slate-50 border-slate-300'
+                                    }`}
                                   >
-                                    {file.mimeType === 'application/pdf' ? (
-                                      <FileText className="w-5 h-5 text-red-600 shrink-0" />
-                                    ) : (
-                                      <ImageIcon className="w-5 h-5 text-emerald-600 shrink-0" />
-                                    )}
-                                    <span className="truncate max-w-[180px] sm:max-w-[280px]">
-                                      {file.name}
-                                    </span>
-                                  </button>
-
-                                  <div className="flex items-center gap-2.5 shrink-0">
                                     <button
                                       type="button"
                                       onClick={() =>
                                         setPreviewTarget({ file, point: pt })
                                       }
-                                      aria-label={`Preview ${file.name}`}
-                                      className="p-1.5 text-slate-700 hover:text-blue-800 cursor-pointer"
+                                      className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
                                     >
-                                      <Eye className="w-5 h-5" />
+                                      {file.mimeType === 'application/pdf' ? (
+                                        <FileText className="w-5 h-5 text-red-600 shrink-0" />
+                                      ) : (
+                                        <ImageIcon className="w-5 h-5 text-emerald-600 shrink-0" />
+                                      )}
+                                      <span className="truncate max-w-[180px] sm:max-w-[280px]">
+                                        {file.name}
+                                      </span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => void downloadEvidenceFile(file)}
-                                      aria-label={`Download ${file.name}`}
-                                      className="p-1.5 text-slate-700 hover:text-slate-950 cursor-pointer"
-                                    >
-                                      <Download className="w-5 h-5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleDeleteFile(file.id, pt.id)
-                                      }
-                                      aria-label={`Delete ${file.name}`}
-                                      className="p-1.5 text-slate-500 hover:text-red-600 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-5 h-5" />
-                                    </button>
+
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={ptLocked}
+                                        onClick={() =>
+                                          void handleToggleLock(
+                                            'file',
+                                            file.id,
+                                            !Boolean(locks.lockedFileIds[file.id]),
+                                            file.name
+                                          )
+                                        }
+                                        aria-pressed={fileLocked}
+                                        aria-label={
+                                          fileLocked
+                                            ? `Unlock ${file.name}`
+                                            : `Lock ${file.name}`
+                                        }
+                                        className={`p-1.5 rounded cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                                          fileLocked
+                                            ? 'text-amber-800 bg-amber-100'
+                                            : 'text-slate-600 hover:text-slate-950'
+                                        }`}
+                                        title={fileLocked ? 'फाईल लॉक आहे' : 'फाईल लॉक करा'}
+                                      >
+                                        {fileLocked ? (
+                                          <Lock className="w-4 h-4" />
+                                        ) : (
+                                          <Unlock className="w-4 h-4" />
+                                        )}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setPreviewTarget({ file, point: pt })
+                                        }
+                                        aria-label={`Preview ${file.name}`}
+                                        className="p-1.5 text-slate-700 hover:text-blue-800 cursor-pointer"
+                                      >
+                                        <Eye className="w-5 h-5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void downloadEvidenceFile(file)}
+                                        aria-label={`Download ${file.name}`}
+                                        className="p-1.5 text-slate-700 hover:text-slate-950 cursor-pointer"
+                                      >
+                                        <Download className="w-5 h-5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={fileLocked}
+                                        onClick={() =>
+                                          handleRequestSafeDelete(file, pt)
+                                        }
+                                        aria-label={`Delete ${file.name}`}
+                                        title={
+                                          fileLocked
+                                            ? 'फाईल लॉक असल्यामुळे डिलीट करता येत नाही'
+                                            : 'सुरक्षित डिलीट (Safe Delete)'
+                                        }
+                                        className="p-1.5 text-slate-500 hover:text-red-600 cursor-pointer disabled:text-slate-300 disabled:cursor-not-allowed"
+                                      >
+                                        <Trash2 className="w-5 h-5" />
+                                      </button>
+                                    </div>
                                   </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -1542,13 +1903,16 @@ export default function App() {
                             const ptFiles = filesByPoint[pt.id] || [];
                             const ptNote = pointNotes[pt.id] || '';
                             const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
+                            const ptLocked = isPointLocked(pt.id, locks);
                             const parentRecord =
                               records.find((r) => r.recordNo === pt.recordNo) || records[0];
 
                             return (
                               <tr
                                 key={pt.id}
-                                className="hover:bg-slate-50/80 transition-colors align-top"
+                                className={`transition-colors align-top ${
+                                  ptLocked ? 'bg-amber-50/40' : 'hover:bg-slate-50/80'
+                                }`}
                               >
                                 {/* Record No & Page */}
                                 <td className="py-4 px-4 font-mono tabular-nums">
@@ -1611,25 +1975,38 @@ export default function App() {
 
                                   {/* Data Entry / Note Input for this Sub-Point & RR */}
                                   <div className="no-print bg-slate-50 border-2 border-slate-300 rounded-lg p-3 space-y-2">
-                                    <label
-                                      htmlFor={`pc-note-${pt.id}`}
-                                      className="block text-sm md:text-base font-extrabold text-slate-950"
-                                    >
-                                      या मुद्द्याची माहिती / डेटा एन्ट्री / रजिस्टर संदर्भ (Data Entry):
-                                    </label>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <label
+                                        htmlFor={`pc-note-${pt.id}`}
+                                        className="block text-sm md:text-base font-extrabold text-slate-950"
+                                      >
+                                        या मुद्द्याची माहिती / डेटा एन्ट्री / रजिस्टर संदर्भ (Data Entry):
+                                      </label>
+                                      {ptLocked && (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-extrabold text-amber-950 bg-amber-100 border border-amber-300 rounded">
+                                          <Lock className="w-3.5 h-3.5" />
+                                          <span>लॉक केलेले</span>
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="flex items-center gap-2">
                                       <input
                                         id={`pc-note-${pt.id}`}
                                         type="text"
                                         value={ptNote}
+                                        readOnly={ptLocked}
+                                        disabled={ptLocked}
                                         onChange={(e) => handleUpdatePointNote(pt, e.target.value)}
                                         placeholder="येथे माहिती, रजिस्टर क्र., दिनांक किंवा शेरा लिहा..."
-                                        className="flex-1 px-3 py-2 text-base font-bold text-slate-950 bg-white border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700"
+                                        className={`flex-1 px-3 py-2 text-base font-bold text-slate-950 border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700 ${
+                                          ptLocked ? 'bg-amber-50/70 cursor-not-allowed text-slate-700' : 'bg-white'
+                                        }`}
                                       />
                                       <button
                                         type="button"
+                                        disabled={ptLocked}
                                         onClick={() => handleSavePointNoteExplicit(pt)}
-                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0"
+                                        className="inline-flex items-center gap-1.5 px-4 py-2 text-sm md:text-base font-extrabold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer shrink-0 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed"
                                       >
                                         <Save className="w-4 h-4" />
                                         <span>सेव्ह करा</span>
@@ -1661,8 +2038,8 @@ export default function App() {
                                   </div>
                                 </td>
 
-                                {/* Status */}
-                                <td className="py-4 px-4">
+                                {/* Status + Lock Toggle */}
+                                <td className="py-4 px-4 space-y-2.5">
                                   {completed ? (
                                     <div className="space-y-1.5">
                                       <div className="inline-flex items-center gap-1.5 text-base md:text-lg font-extrabold text-emerald-800">
@@ -1689,153 +2066,272 @@ export default function App() {
                                       </div>
                                     </div>
                                   )}
+
+                                  <div className="no-print pt-1">
+                                    <button
+                                      type="button"
+                                      aria-pressed={ptLocked}
+                                      aria-label={
+                                        ptLocked
+                                          ? `Unlock ${pt.recordNo} ${pt.rrNo}`
+                                          : `Lock ${pt.recordNo} ${pt.rrNo}`
+                                      }
+                                      onClick={() =>
+                                        void handleToggleLock(
+                                          'point',
+                                          pt.id,
+                                          !ptLocked,
+                                          `${pt.recordNo} · ${pt.rrNo}`
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs md:text-sm font-extrabold rounded-md border-2 cursor-pointer transition-colors ${
+                                        ptLocked
+                                          ? 'text-amber-950 bg-amber-100 hover:bg-amber-200 border-amber-400'
+                                          : 'text-slate-800 bg-slate-100 hover:bg-slate-200 border-slate-300'
+                                      }`}
+                                    >
+                                      {ptLocked ? (
+                                        <>
+                                          <Lock className="w-4 h-4 text-amber-800 shrink-0" />
+                                          <span>लॉक केलेले (अनलॉक)</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Unlock className="w-4 h-4 text-slate-700 shrink-0" />
+                                          <span>डेटा लॉक करा</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
                                 </td>
 
                                 {/* Upload PDF/Photo + Camera + Sample + Merged PDF & Uploaded Files List */}
                                 <td className="no-print py-4 px-4 space-y-3">
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <label
-                                      htmlFor={`file-upload-${pt.id}`}
-                                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                    >
-                                      <Upload className="w-4 h-4" />
-                                      <span>Upload PDF / Photo</span>
-                                      <input
-                                        id={`file-upload-${pt.id}`}
-                                        type="file"
-                                        accept="application/pdf,image/jpeg,image/png"
-                                        multiple
-                                        className="sr-only"
-                                        onChange={(e) => {
-                                          if (e.target.files && e.target.files.length > 0) {
-                                            handleUploadFilesForPoint(pt, e.target.files);
+                                  {ptLocked ? (
+                                    <div className="space-y-2">
+                                      <div className="px-3 py-2 text-sm font-extrabold text-amber-950 bg-amber-50 border-2 border-amber-300 rounded-md flex items-center gap-2">
+                                        <Lock className="w-4 h-4 text-amber-800 shrink-0" />
+                                        <span>मुद्दा लॉक आहे (अपलोड व डिलीट बंद)</span>
+                                      </div>
+                                      {ptFiles.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openCombinedForPoint(pt)}
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                        >
+                                          <Layers className="w-4 h-4" />
+                                          <span>एकत्रित PDF ({ptFiles.length})</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <label
+                                        htmlFor={`file-upload-${pt.id}`}
+                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                      >
+                                        <Upload className="w-4 h-4" />
+                                        <span>Upload PDF / Photo</span>
+                                        <input
+                                          id={`file-upload-${pt.id}`}
+                                          type="file"
+                                          accept="application/pdf,image/jpeg,image/png"
+                                          multiple
+                                          className="sr-only"
+                                          onChange={(e) => {
+                                            const picked = normalizeSelectedFiles(e.target.files);
                                             e.target.value = '';
-                                          }
-                                        }}
-                                      />
-                                    </label>
+                                            if (picked.length > 0) {
+                                              void handleUploadFilesForPoint(pt, picked);
+                                            }
+                                          }}
+                                        />
+                                      </label>
 
-                                    <label
-                                      htmlFor={`cam-upload-${pt.id}`}
-                                      className="inline-flex items-center gap-1.5 px-3 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                      title="Capture photo directly from camera"
-                                    >
-                                      <Camera className="w-4 h-4" />
-                                      <span>कॅमेरा</span>
-                                      <input
-                                        id={`cam-upload-${pt.id}`}
-                                        type="file"
-                                        accept="image/*"
-                                        capture="environment"
-                                        className="sr-only"
-                                        onChange={(e) => {
-                                          if (e.target.files && e.target.files.length > 0) {
-                                            handleUploadFilesForPoint(pt, e.target.files);
+                                      <label
+                                        htmlFor={`cam-upload-${pt.id}`}
+                                        className="inline-flex items-center gap-1.5 px-3 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                        title="Capture photo directly from camera"
+                                      >
+                                        <Camera className="w-4 h-4" />
+                                        <span>कॅमेरा</span>
+                                        <input
+                                          id={`cam-upload-${pt.id}`}
+                                          type="file"
+                                          accept="image/*"
+                                          capture="environment"
+                                          className="sr-only"
+                                          onChange={(e) => {
+                                            const picked = normalizeSelectedFiles(e.target.files);
                                             e.target.value = '';
-                                          }
-                                        }}
-                                      />
-                                    </label>
+                                            if (picked.length > 0) {
+                                              void handleUploadFilesForPoint(pt, picked);
+                                            }
+                                          }}
+                                        />
+                                      </label>
 
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
-                                      className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                                    >
-                                      + Sample PDF
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQuickSampleForPoint(pt, 'photo')}
-                                      className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                                    >
-                                      + Sample Photo
-                                    </button>
-
-                                    {ptFiles.length > 0 && (
                                       <button
                                         type="button"
-                                        onClick={() => openCombinedForPoint(pt)}
-                                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                        onClick={() => handleQuickSampleForPoint(pt, 'pdf')}
+                                        className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                                       >
-                                        <Layers className="w-4 h-4" />
-                                        <span>एकत्रित PDF ({ptFiles.length})</span>
+                                        + Sample PDF
                                       </button>
-                                    )}
-                                  </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleQuickSampleForPoint(pt, 'photo')}
+                                        className="px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                      >
+                                        + Sample Photo
+                                      </button>
+
+                                      {ptFiles.length > 0 && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openCombinedForPoint(pt)}
+                                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm md:text-base font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                        >
+                                          <Layers className="w-4 h-4" />
+                                          <span>एकत्रित PDF ({ptFiles.length})</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {uploadProgress && uploadProgress.pointId === pt.id && (
+                                    <div className="bg-blue-50 border-2 border-blue-300 rounded-md p-2.5 space-y-1.5">
+                                      <div className="flex items-center justify-between gap-2 text-xs md:text-sm font-extrabold text-blue-950">
+                                        <span className="inline-flex items-center gap-1.5 truncate">
+                                          <Loader2 className="w-4 h-4 animate-spin text-blue-700 shrink-0" />
+                                          <span className="truncate">{uploadProgress.currentFileName}</span>
+                                        </span>
+                                        <span className="font-mono tabular-nums shrink-0">
+                                          {uploadProgress.completedFiles}/{uploadProgress.totalFiles} ({uploadProgress.percent}%)
+                                        </span>
+                                      </div>
+                                      <div
+                                        role="progressbar"
+                                        aria-valuenow={uploadProgress.percent}
+                                        aria-valuemin={0}
+                                        aria-valuemax={100}
+                                        aria-label={`Upload progress for ${pt.rrNo}`}
+                                        className="w-full h-2.5 bg-blue-200 rounded-full overflow-hidden"
+                                      >
+                                        <div
+                                          className="h-full bg-blue-700 transition-all duration-200"
+                                          style={{ width: `${Math.max(4, uploadProgress.percent)}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
 
                                   {/* Attached Files List */}
                                   {ptFiles.length > 0 && (
                                     <div className="space-y-2 pt-1">
-                                      {ptFiles.map((file) => (
-                                        <div
-                                          key={file.id}
-                                          className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-2 border-slate-300 rounded-md text-sm md:text-base font-extrabold"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setPreviewTarget({ file, point: pt })
-                                            }
-                                            className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
-                                            title="Click to preview file"
+                                      {ptFiles.map((file) => {
+                                        const fileLocked = isFileLocked(file.id, pt.id, locks);
+                                        return (
+                                          <div
+                                            key={file.id}
+                                            className={`flex items-center justify-between gap-2 px-3 py-2 border-2 rounded-md text-sm md:text-base font-extrabold ${
+                                              fileLocked
+                                                ? 'bg-amber-50/70 border-amber-300'
+                                                : 'bg-slate-50 border-slate-300'
+                                            }`}
                                           >
-                                            {file.mimeType === 'application/pdf' ? (
-                                              <FileText className="w-4 h-4 text-red-600 shrink-0" />
-                                            ) : (
-                                              <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
-                                            )}
-                                            <span className="truncate max-w-[200px]">
-                                              {file.name}
-                                            </span>
-                                          </button>
-
-                                          <div className="flex items-center gap-2.5 shrink-0">
                                             <button
                                               type="button"
                                               onClick={() =>
                                                 setPreviewTarget({ file, point: pt })
                                               }
-                                              aria-label={`Preview ${file.name}`}
-                                              className="text-slate-700 hover:text-blue-800 cursor-pointer"
-                                              title="Preview"
+                                              className="flex items-center gap-2 text-left font-extrabold text-slate-950 hover:text-blue-800 truncate cursor-pointer"
+                                              title="Click to preview file"
                                             >
-                                              <Eye className="w-4 h-4" />
+                                              {file.mimeType === 'application/pdf' ? (
+                                                <FileText className="w-4 h-4 text-red-600 shrink-0" />
+                                              ) : (
+                                                <ImageIcon className="w-4 h-4 text-emerald-600 shrink-0" />
+                                              )}
+                                              <span className="truncate max-w-[180px]">
+                                                {file.name}
+                                              </span>
                                             </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => void downloadEvidenceFile(file)}
-                                              aria-label={`Download ${file.name}`}
-                                              className="text-slate-700 hover:text-slate-950 cursor-pointer"
-                                              title="Download"
-                                            >
-                                              <Download className="w-4 h-4" />
-                                            </button>
-                                            {deletingFileId === file.id ? (
+
+                                            <div className="flex items-center gap-2 shrink-0">
+                                              <button
+                                                type="button"
+                                                disabled={ptLocked}
+                                                onClick={() =>
+                                                  void handleToggleLock(
+                                                    'file',
+                                                    file.id,
+                                                    !Boolean(locks.lockedFileIds[file.id]),
+                                                    file.name
+                                                  )
+                                                }
+                                                aria-pressed={fileLocked}
+                                                aria-label={
+                                                  fileLocked
+                                                    ? `Unlock ${file.name}`
+                                                    : `Lock ${file.name}`
+                                                }
+                                                className={`p-1 rounded cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+                                                  fileLocked
+                                                    ? 'text-amber-800 bg-amber-100'
+                                                    : 'text-slate-600 hover:text-slate-950'
+                                                }`}
+                                                title={
+                                                  fileLocked ? 'फाईल लॉक आहे' : 'फाईल लॉक करा'
+                                                }
+                                              >
+                                                {fileLocked ? (
+                                                  <Lock className="w-4 h-4" />
+                                                ) : (
+                                                  <Unlock className="w-4 h-4" />
+                                                )}
+                                              </button>
                                               <button
                                                 type="button"
                                                 onClick={() =>
-                                                  handleDeleteFile(file.id, pt.id)
+                                                  setPreviewTarget({ file, point: pt })
                                                 }
-                                                className="text-xs font-extrabold text-red-700 hover:underline cursor-pointer"
+                                                aria-label={`Preview ${file.name}`}
+                                                className="text-slate-700 hover:text-blue-800 cursor-pointer"
+                                                title="Preview"
                                               >
-                                                Confirm?
+                                                <Eye className="w-4 h-4" />
                                               </button>
-                                            ) : (
                                               <button
                                                 type="button"
-                                                onClick={() => setDeletingFileId(file.id)}
+                                                onClick={() => void downloadEvidenceFile(file)}
+                                                aria-label={`Download ${file.name}`}
+                                                className="text-slate-700 hover:text-slate-950 cursor-pointer"
+                                                title="Download"
+                                              >
+                                                <Download className="w-4 h-4" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                disabled={fileLocked}
+                                                onClick={() =>
+                                                  handleRequestSafeDelete(file, pt)
+                                                }
                                                 aria-label={`Delete ${file.name}`}
-                                                className="text-slate-500 hover:text-red-600 cursor-pointer"
-                                                title="Delete"
+                                                className="text-slate-500 hover:text-red-600 cursor-pointer disabled:text-slate-300 disabled:cursor-not-allowed"
+                                                title={
+                                                  fileLocked
+                                                    ? 'फाईल लॉक असल्यामुळे डिलीट करता येत नाही'
+                                                    : 'सुरक्षित डिलीट (Safe Delete)'
+                                                }
                                               >
                                                 <Trash2 className="w-4 h-4" />
                                               </button>
-                                            )}
+                                            </div>
                                           </div>
-                                        </div>
-                                      ))}
+                                        );
+                                      })}
                                     </div>
                                   )}
                                 </td>
@@ -1890,6 +2386,21 @@ export default function App() {
               <MisalCoverSheet2026
                 record={activeCoverRecord}
                 filesByPoint={filesByPoint}
+                isRecordLocked={isRecordLocked(activeCoverRecord.recordNo, locks)}
+                lockedPoints={locks.lockedPoints}
+                lockedFileIds={locks.lockedFileIds}
+                onToggleRecordLock={(recordNo, locked) =>
+                  void handleToggleLock(
+                    'record',
+                    recordNo,
+                    locked,
+                    `${recordNo} मिसल कव्हर`
+                  )
+                }
+                onToggleFileLock={(fileId, locked) =>
+                  void handleToggleLock('file', fileId, locked, 'फाईल')
+                }
+                onRequestSafeDeleteFile={handleRequestSafeDelete}
                 onUpdateRecordMeta={handleUpdateRecordMeta}
                 onUploadFilesForPoint={handleUploadFilesForPoint}
                 onQuickSampleForPoint={handleQuickSampleForPoint}
@@ -1897,6 +2408,7 @@ export default function App() {
                 onPreviewSingleFile={(file, point) =>
                   setPreviewTarget({ file, point })
                 }
+                uploadProgress={uploadProgress}
               />
             </div>
           )}
@@ -2047,11 +2559,35 @@ export default function App() {
         <FilePreviewModal
           file={previewTarget.file}
           point={previewTarget.point}
+          isLocked={isFileLocked(
+            previewTarget.file.id,
+            previewTarget.point.id,
+            locks
+          )}
           onClose={() => setPreviewTarget(null)}
-          onDeleteFile={handleDeleteFile}
+          onRequestSafeDelete={handleRequestSafeDelete}
           onOpenCombinedForPoint={openCombinedForPoint}
         />
       )}
+
+      {/* High-Safety Delete Confirmation Modal */}
+      <SafeDeleteModal
+        target={safeDeleteTarget}
+        isLocked={
+          safeDeleteTarget
+            ? isFileLocked(
+                safeDeleteTarget.file.id,
+                safeDeleteTarget.point.id,
+                locks
+              )
+            : false
+        }
+        isDeleting={isDeletingFile}
+        onCancel={() => {
+          if (!isDeletingFile) setSafeDeleteTarget(null);
+        }}
+        onConfirmDelete={handleConfirmSafeDelete}
+      />
     </div>
   );
 }

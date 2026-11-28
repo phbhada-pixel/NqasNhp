@@ -4,6 +4,18 @@ import {
   extractDriveFileId,
   uploadToGoogleDriveDirect,
 } from './directDriveService';
+import {
+  DriveLockState,
+  DriveSyncStatus,
+  EMPTY_LOCK_STATE,
+  LockTargetType,
+  applyLockToggle,
+  isFileLocked,
+  isPointLocked,
+  isRecordLocked,
+  nextDriveSyncStatus,
+  normalizeLockState,
+} from './nqasLogic';
 
 export const HARDCODED_DRIVE_EMAIL = 'nhpbhada@gmail.com';
 export const HARDCODED_DRIVE_LABEL = 'NHP Bhada Official Drive (nhpbhada@gmail.com)';
@@ -63,6 +75,7 @@ interface InMemoryDriveState {
   pointNotes: Record<string, string>;
   deletedFileIds: string[];
   filesIndexByPoint: Record<string, EvidenceFile[]>;
+  locks: DriveLockState;
 }
 
 let inMemoryDriveState: InMemoryDriveState = {
@@ -72,7 +85,70 @@ let inMemoryDriveState: InMemoryDriveState = {
   pointNotes: {},
   deletedFileIds: [],
   filesIndexByPoint: {},
+  locks: {
+    lockedPoints: {},
+    lockedRecords: {},
+    lockedFileIds: {},
+  },
 };
+
+type DriveSyncStatusListener = (status: DriveSyncStatus) => void;
+const driveSyncStatusListeners = new Set<DriveSyncStatusListener>();
+const pendingDebouncePointIds = new Set<string>();
+let activeDriveWriteCount = 0;
+let currentDriveSyncStatus: DriveSyncStatus = 'idle';
+let savedStatusResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+function setAndBroadcastDriveSyncStatus(status: DriveSyncStatus): void {
+  if (currentDriveSyncStatus === status) return;
+  currentDriveSyncStatus = status;
+  for (const listener of driveSyncStatusListeners) {
+    try {
+      listener(status);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function updateDriveSyncProgress(lastWriteSucceeded = true): void {
+  if (savedStatusResetTimer) {
+    clearTimeout(savedStatusResetTimer);
+    savedStatusResetTimer = null;
+  }
+  const totalActive = activeDriveWriteCount + pendingDebouncePointIds.size;
+  const nextStatus = nextDriveSyncStatus(totalActive, lastWriteSucceeded);
+  setAndBroadcastDriveSyncStatus(nextStatus);
+  if (nextStatus === 'saved' || nextStatus === 'error') {
+    savedStatusResetTimer = setTimeout(() => {
+      savedStatusResetTimer = null;
+      if (activeDriveWriteCount + pendingDebouncePointIds.size === 0) {
+        setAndBroadcastDriveSyncStatus('idle');
+      }
+    }, 2600);
+  }
+}
+
+function beginTrackedDriveWrite(): void {
+  activeDriveWriteCount += 1;
+  updateDriveSyncProgress(true);
+}
+
+function finishTrackedDriveWrite(succeeded = true): void {
+  activeDriveWriteCount = Math.max(0, activeDriveWriteCount - 1);
+  updateDriveSyncProgress(succeeded);
+}
+
+export function getCurrentDriveSyncStatus(): DriveSyncStatus {
+  return currentDriveSyncStatus;
+}
+
+export function subscribeDriveSyncStatus(listener: DriveSyncStatusListener): () => void {
+  driveSyncStatusListeners.add(listener);
+  return () => {
+    driveSyncStatusListeners.delete(listener);
+  };
+}
 
 function isStaticGitHubPagesHost(): boolean {
   if (typeof window === 'undefined') return false;
@@ -227,6 +303,7 @@ export interface DriveSyncedState {
   filesByPoint: Record<string, EvidenceFile[]>;
   records: NqasMisalRecord[];
   pointNotes: Record<string, string>;
+  locks: DriveLockState;
   updatedAt: string | null;
 }
 
@@ -340,7 +417,8 @@ async function pushUpdatedManifestToGoogleDriveFromClient(
   filesByPoint: Record<string, EvidenceFile[]>,
   recordsMeta: Record<string, RecordMetaOverride>,
   pointNotes: Record<string, string>,
-  deletedFileIds: string[] = []
+  deletedFileIds: string[] = [],
+  locks: DriveLockState = inMemoryDriveState.locks
 ): Promise<string | null> {
   try {
     const strippedFilesByPoint: Record<string, Array<Omit<EvidenceFile, 'dataUrl'>>> = {};
@@ -350,6 +428,7 @@ async function pushUpdatedManifestToGoogleDriveFromClient(
         driveFileId: rest.driveFileId || extractDriveFileId(rest.remoteUrl || rest.id) || undefined,
       }));
     }
+    const cleanLocks = normalizeLockState(locks);
     const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
@@ -357,6 +436,9 @@ async function pushUpdatedManifestToGoogleDriveFromClient(
       deletedFileIds,
       recordsMeta,
       pointNotes,
+      lockedPoints: cleanLocks.lockedPoints,
+      lockedRecords: cleanLocks.lockedRecords,
+      lockedFileIds: cleanLocks.lockedFileIds,
     };
     const manifestJson = JSON.stringify(payload);
     const base64Data = btoa(unescape(encodeURIComponent(manifestJson)));
@@ -517,6 +599,9 @@ async function applyAuthoritativeRemoteSnapshot(
     deletedFileIds?: string[];
     recordsMeta?: Record<string, RecordMetaOverride>;
     pointNotes?: Record<string, string>;
+    lockedPoints?: Record<string, boolean>;
+    lockedRecords?: Record<string, boolean>;
+    lockedFileIds?: Record<string, boolean>;
   },
   cachedDataUrls: Map<string, string>
 ): Promise<DriveSyncedState> {
@@ -538,6 +623,11 @@ async function applyAuthoritativeRemoteSnapshot(
 
   const recordsMeta = remote.recordsMeta || {};
   const pointNotes = remote.pointNotes || {};
+  const locks = normalizeLockState({
+    lockedPoints: remote.lockedPoints,
+    lockedRecords: remote.lockedRecords,
+    lockedFileIds: remote.lockedFileIds,
+  });
   const updatedAt = remote.updatedAt || new Date().toISOString();
 
   inMemoryDriveState = {
@@ -547,12 +637,14 @@ async function applyAuthoritativeRemoteSnapshot(
     pointNotes,
     deletedFileIds: Array.from(deletedSet),
     filesIndexByPoint: normalizedFiles,
+    locks,
   };
 
   return {
     filesByPoint: normalizedFiles,
     records: applyRecordsMetaMap(recordsMeta),
     pointNotes,
+    locks,
     updatedAt,
   };
 }
@@ -593,6 +685,9 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
           deletedFileIds?: string[];
           recordsMeta?: Record<string, RecordMetaOverride>;
           pointNotes?: Record<string, string>;
+          lockedPoints?: Record<string, boolean>;
+          lockedRecords?: Record<string, boolean>;
+          lockedFileIds?: Record<string, boolean>;
         };
         if (json.ok) {
           return await applyAuthoritativeRemoteSnapshot(json, cachedDataUrls);
@@ -622,12 +717,18 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
         deletedFileIds?: string[];
         recordsMeta?: Record<string, RecordMetaOverride>;
         pointNotes?: Record<string, string>;
+        lockedPoints?: Record<string, boolean>;
+        lockedRecords?: Record<string, boolean>;
+        lockedFileIds?: Record<string, boolean>;
         manifest?: {
           updatedAt?: string;
           filesByPoint?: Record<string, EvidenceFile[]>;
           deletedFileIds?: string[];
           recordsMeta?: Record<string, RecordMetaOverride>;
           pointNotes?: Record<string, string>;
+          lockedPoints?: Record<string, boolean>;
+          lockedRecords?: Record<string, boolean>;
+          lockedFileIds?: Record<string, boolean>;
         };
       };
       const source = scriptJson.manifest || scriptJson;
@@ -646,6 +747,9 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
             deletedFileIds: source.deletedFileIds || [],
             recordsMeta: source.recordsMeta || {},
             pointNotes: source.pointNotes || {},
+            lockedPoints: source.lockedPoints || {},
+            lockedRecords: source.lockedRecords || {},
+            lockedFileIds: source.lockedFileIds || {},
           },
           cachedDataUrls
         );
@@ -659,6 +763,7 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
     filesByPoint: inMemoryDriveState.filesIndexByPoint,
     records: applyRecordsMetaMap(inMemoryDriveState.recordsMeta),
     pointNotes: inMemoryDriveState.pointNotes,
+    locks: inMemoryDriveState.locks,
     updatedAt: inMemoryDriveState.updatedAt || null,
   };
 }
@@ -676,96 +781,106 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
   sizeBytes: number;
   dataUrl: string;
 }): Promise<EvidenceFile> {
-  let uploadedFile: EvidenceFile | null = null;
+  if (isPointLocked(params.pointId, inMemoryDriveState.locks)) {
+    throw new Error('हा मुद्दा लॉक केलेला आहे. अपलोड करण्यासाठी आधी अनलॉक करा.');
+  }
+  beginTrackedDriveWrite();
+  let succeeded = false;
+  try {
+    let uploadedFile: EvidenceFile | null = null;
 
-  if (!isStaticGitHubPagesHost()) {
-    try {
-      const res = await fetch('/api/drive/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(params),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const json = (await res.json()) as {
-          ok: boolean;
-          file?: EvidenceFile;
-          error?: string;
-        };
-        if (json.ok && json.file) {
-          uploadedFile = {
-            ...json.file,
-            dataUrl: params.dataUrl || json.file.dataUrl,
+    if (!isStaticGitHubPagesHost()) {
+      try {
+        const res = await fetch('/api/drive/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(params),
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const json = (await res.json()) as {
+            ok: boolean;
+            file?: EvidenceFile;
+            error?: string;
           };
+          if (json.ok && json.file) {
+            uploadedFile = {
+              ...json.file,
+              dataUrl: params.dataUrl || json.file.dataUrl,
+            };
+          }
         }
+      } catch {
+        // fall through to direct Apps Script upload
       }
-    } catch {
-      // fall through to direct Apps Script upload
     }
-  }
 
-  if (!uploadedFile) {
-    // Direct POST from browser to hardcoded Apps Script URL (works on GitHub Pages & everywhere)
-    const directRes = await uploadToGoogleDriveDirect({
-      appsScriptUrl: HARDCODED_APPS_SCRIPT_URL,
-      fileName: `NQAS2026_${params.recordNo.replace(/\s+/g, '_')}_${params.rrNo}_${params.fileName}`,
-      mimeType: params.mimeType,
-      dataUrl: params.dataUrl,
-      recordNo: params.recordNo,
-      rrNo: params.rrNo,
-    });
+    if (!uploadedFile) {
+      // Direct POST from browser to hardcoded Apps Script URL (works on GitHub Pages & everywhere)
+      const directRes = await uploadToGoogleDriveDirect({
+        appsScriptUrl: HARDCODED_APPS_SCRIPT_URL,
+        fileName: `NQAS2026_${params.recordNo.replace(/\s+/g, '_')}_${params.rrNo}_${params.fileName}`,
+        mimeType: params.mimeType,
+        dataUrl: params.dataUrl,
+        recordNo: params.recordNo,
+        rrNo: params.rrNo,
+      });
 
-    const driveId = directRes.fileId || `drive_${params.pointId}_${Date.now()}`;
-    uploadedFile = {
-      id: driveId,
-      driveFileId: directRes.fileId || undefined,
-      pointId: params.pointId,
-      name: params.fileName,
-      mimeType: params.mimeType,
-      sizeBytes: params.sizeBytes,
-      dataUrl: params.dataUrl,
-      uploadedAt: new Date().toISOString(),
-      storageLocation: 'cloud-drive',
-      remoteUrl:
-        directRes.driveViewUrl ||
-        (directRes.fileId ? `https://drive.google.com/file/d/${directRes.fileId}/view` : undefined),
-    };
-  }
+      const driveId = directRes.fileId || `drive_${params.pointId}_${Date.now()}`;
+      uploadedFile = {
+        id: driveId,
+        driveFileId: directRes.fileId || undefined,
+        pointId: params.pointId,
+        name: params.fileName,
+        mimeType: params.mimeType,
+        sizeBytes: params.sizeBytes,
+        dataUrl: params.dataUrl,
+        uploadedAt: new Date().toISOString(),
+        storageLocation: 'cloud-drive',
+        remoteUrl:
+          directRes.driveViewUrl ||
+          (directRes.fileId ? `https://drive.google.com/file/d/${directRes.fileId}/view` : undefined),
+      };
+    }
 
-  await saveFileToMirrorIdb(uploadedFile);
-  const existingForPoint = (inMemoryDriveState.filesIndexByPoint[params.pointId] || []).filter(
-    (f) => f.id !== uploadedFile!.id
-  );
-  const updatedFilesIndex: Record<string, EvidenceFile[]> = {
-    ...inMemoryDriveState.filesIndexByPoint,
-    [params.pointId]: [...existingForPoint, uploadedFile],
-  };
-  const updatedDeletedIds = (inMemoryDriveState.deletedFileIds || []).filter(
-    (id) => id !== uploadedFile!.id
-  );
-
-  inMemoryDriveState = {
-    ...inMemoryDriveState,
-    updatedAt: new Date().toISOString(),
-    deletedFileIds: updatedDeletedIds,
-    filesIndexByPoint: updatedFilesIndex,
-  };
-
-  if (isStaticGitHubPagesHost()) {
-    const newManifestId = await pushUpdatedManifestToGoogleDriveFromClient(
-      updatedFilesIndex,
-      inMemoryDriveState.recordsMeta,
-      inMemoryDriveState.pointNotes,
-      updatedDeletedIds
+    await saveFileToMirrorIdb(uploadedFile);
+    const existingForPoint = (inMemoryDriveState.filesIndexByPoint[params.pointId] || []).filter(
+      (f) => f.id !== uploadedFile!.id
     );
-    if (newManifestId) {
-      inMemoryDriveState.manifestFileId = newManifestId;
-    }
-  }
+    const updatedFilesIndex: Record<string, EvidenceFile[]> = {
+      ...inMemoryDriveState.filesIndexByPoint,
+      [params.pointId]: [...existingForPoint, uploadedFile],
+    };
+    const updatedDeletedIds = (inMemoryDriveState.deletedFileIds || []).filter(
+      (id) => id !== uploadedFile!.id
+    );
 
-  return uploadedFile;
+    inMemoryDriveState = {
+      ...inMemoryDriveState,
+      updatedAt: new Date().toISOString(),
+      deletedFileIds: updatedDeletedIds,
+      filesIndexByPoint: updatedFilesIndex,
+    };
+
+    if (isStaticGitHubPagesHost()) {
+      const newManifestId = await pushUpdatedManifestToGoogleDriveFromClient(
+        updatedFilesIndex,
+        inMemoryDriveState.recordsMeta,
+        inMemoryDriveState.pointNotes,
+        updatedDeletedIds
+      );
+      if (newManifestId) {
+        inMemoryDriveState.manifestFileId = newManifestId;
+      }
+    }
+
+    succeeded = true;
+    return uploadedFile;
+  } finally {
+    finishTrackedDriveWrite(succeeded);
+  }
 }
 
 /**
@@ -774,77 +889,95 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
 export async function deleteEvidenceFileDirectlyFromDrive(
   fileId: string,
   pointId: string
-): Promise<void> {
-  await deleteFileFromMirrorIdb(fileId);
-  const updatedIndex: Record<string, EvidenceFile[]> = {
-    ...inMemoryDriveState.filesIndexByPoint,
-  };
-  if (pointId && updatedIndex[pointId]) {
-    updatedIndex[pointId] = updatedIndex[pointId].filter(
-      (f) => f.id !== fileId && f.driveFileId !== fileId
-    );
-    if (updatedIndex[pointId].length === 0) {
-      delete updatedIndex[pointId];
-    }
-  } else {
-    for (const pid of Object.keys(updatedIndex)) {
-      updatedIndex[pid] = (updatedIndex[pid] || []).filter(
+): Promise<boolean> {
+  if (isFileLocked(fileId, pointId, inMemoryDriveState.locks)) {
+    return false;
+  }
+  beginTrackedDriveWrite();
+  let succeeded = false;
+  try {
+    await deleteFileFromMirrorIdb(fileId);
+    const updatedIndex: Record<string, EvidenceFile[]> = {
+      ...inMemoryDriveState.filesIndexByPoint,
+    };
+    if (pointId && updatedIndex[pointId]) {
+      updatedIndex[pointId] = updatedIndex[pointId].filter(
         (f) => f.id !== fileId && f.driveFileId !== fileId
       );
-      if (updatedIndex[pid].length === 0) {
-        delete updatedIndex[pid];
+      if (updatedIndex[pointId].length === 0) {
+        delete updatedIndex[pointId];
+      }
+    } else {
+      for (const pid of Object.keys(updatedIndex)) {
+        updatedIndex[pid] = (updatedIndex[pid] || []).filter(
+          (f) => f.id !== fileId && f.driveFileId !== fileId
+        );
+        if (updatedIndex[pid].length === 0) {
+          delete updatedIndex[pid];
+        }
       }
     }
-  }
 
-  const deletedSet = new Set(inMemoryDriveState.deletedFileIds || []);
-  deletedSet.add(fileId);
-  const deletedList = Array.from(deletedSet);
+    const deletedSet = new Set(inMemoryDriveState.deletedFileIds || []);
+    deletedSet.add(fileId);
+    const deletedList = Array.from(deletedSet);
 
-  inMemoryDriveState = {
-    ...inMemoryDriveState,
-    updatedAt: new Date().toISOString(),
-    deletedFileIds: deletedList,
-    filesIndexByPoint: updatedIndex,
-  };
+    inMemoryDriveState = {
+      ...inMemoryDriveState,
+      updatedAt: new Date().toISOString(),
+      deletedFileIds: deletedList,
+      filesIndexByPoint: updatedIndex,
+    };
 
-  if (!isStaticGitHubPagesHost()) {
-    try {
-      const res = await fetch(
-        `/api/drive/file/${encodeURIComponent(fileId)}?pointId=${encodeURIComponent(
-          pointId
-        )}`,
-        {
-          method: 'DELETE',
+    if (!isStaticGitHubPagesHost()) {
+      try {
+        const res = await fetch(
+          `/api/drive/file/${encodeURIComponent(fileId)}?pointId=${encodeURIComponent(
+            pointId
+          )}`,
+          {
+            method: 'DELETE',
+          }
+        );
+        if (res.ok) {
+          succeeded = true;
+          return true;
         }
-      );
-      if (res.ok) return;
-    } catch {
-      // fall through
+        if (res.status === 403) {
+          succeeded = false;
+          return false;
+        }
+      } catch {
+        // fall through
+      }
     }
-  }
 
-  try {
-    await fetch(HARDCODED_APPS_SCRIPT_URL, {
-      method: 'POST',
-      redirect: 'follow',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'deleteNqasFile',
-        fileId,
-        pointId,
-      }),
-    });
-  } catch {
-    // ignore
-  }
+    try {
+      await fetch(HARDCODED_APPS_SCRIPT_URL, {
+        method: 'POST',
+        redirect: 'follow',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'deleteNqasFile',
+          fileId,
+          pointId,
+        }),
+      });
+    } catch {
+      // ignore
+    }
 
-  await pushUpdatedManifestToGoogleDriveFromClient(
-    updatedIndex,
-    inMemoryDriveState.recordsMeta,
-    inMemoryDriveState.pointNotes,
-    deletedList
-  );
+    await pushUpdatedManifestToGoogleDriveFromClient(
+      updatedIndex,
+      inMemoryDriveState.recordsMeta,
+      inMemoryDriveState.pointNotes,
+      deletedList
+    );
+    succeeded = true;
+    return true;
+  } finally {
+    finishTrackedDriveWrite(succeeded);
+  }
 }
 
 const pointNoteSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -857,6 +990,9 @@ export async function syncPointNoteDirectlyToDrive(
   note: string,
   immediate = false
 ): Promise<void> {
+  if (isPointLocked(pointId, inMemoryDriveState.locks)) {
+    return;
+  }
   const updatedPointNotes: Record<string, string> = { ...(inMemoryDriveState.pointNotes || {}) };
   const trimmed = (note || '').trim();
   if (trimmed) {
@@ -872,28 +1008,39 @@ export async function syncPointNoteDirectlyToDrive(
   };
 
   const pushNow = async () => {
-    const latestNote = (inMemoryDriveState.pointNotes || {})[pointId] || '';
-    if (!isStaticGitHubPagesHost()) {
-      try {
-        const res = await fetch('/api/drive/point-note', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ pointId, note: latestNote }),
-        });
-        if (res.ok) return;
-      } catch {
-        // fall through
+    beginTrackedDriveWrite();
+    pendingDebouncePointIds.delete(pointId);
+    let succeeded = false;
+    try {
+      const latestNote = (inMemoryDriveState.pointNotes || {})[pointId] || '';
+      if (!isStaticGitHubPagesHost()) {
+        try {
+          const res = await fetch('/api/drive/point-note', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ pointId, note: latestNote }),
+          });
+          if (res.ok) {
+            succeeded = true;
+            return;
+          }
+        } catch {
+          // fall through
+        }
       }
-    }
 
-    await pushUpdatedManifestToGoogleDriveFromClient(
-      inMemoryDriveState.filesIndexByPoint,
-      inMemoryDriveState.recordsMeta,
-      inMemoryDriveState.pointNotes,
-      inMemoryDriveState.deletedFileIds
-    );
+      await pushUpdatedManifestToGoogleDriveFromClient(
+        inMemoryDriveState.filesIndexByPoint,
+        inMemoryDriveState.recordsMeta,
+        inMemoryDriveState.pointNotes,
+        inMemoryDriveState.deletedFileIds
+      );
+      succeeded = true;
+    } finally {
+      finishTrackedDriveWrite(succeeded);
+    }
   };
 
   const prevTimer = pointNoteSyncTimers.get(pointId);
@@ -907,6 +1054,8 @@ export async function syncPointNoteDirectlyToDrive(
     return;
   }
 
+  pendingDebouncePointIds.add(pointId);
+  updateDriveSyncProgress(true);
   const timer = setTimeout(() => {
     pointNoteSyncTimers.delete(pointId);
     void pushNow();
@@ -923,42 +1072,105 @@ export async function syncRecordMetaDirectlyToDrive(
     Pick<NqasMisalRecord, 'department' | 'fileNo' | 'startDate' | 'endDate' | 'year'>
   >
 ): Promise<void> {
-  const updatedRecordsMeta: Record<string, RecordMetaOverride> = {
-    ...inMemoryDriveState.recordsMeta,
-    [recordNo]: {
-      ...(inMemoryDriveState.recordsMeta[recordNo] || {}),
-      ...updates,
-      year: '2026',
-    },
-  };
-
-  inMemoryDriveState = {
-    ...inMemoryDriveState,
-    updatedAt: new Date().toISOString(),
-    recordsMeta: updatedRecordsMeta,
-  };
-
-  if (!isStaticGitHubPagesHost()) {
-    try {
-      const res = await fetch('/api/drive/records-meta', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ recordNo, updates }),
-      });
-      if (res.ok) return;
-    } catch {
-      // fall through
-    }
+  if (isRecordLocked(recordNo, inMemoryDriveState.locks)) {
+    return;
   }
+  beginTrackedDriveWrite();
+  let succeeded = false;
+  try {
+    const updatedRecordsMeta: Record<string, RecordMetaOverride> = {
+      ...inMemoryDriveState.recordsMeta,
+      [recordNo]: {
+        ...(inMemoryDriveState.recordsMeta[recordNo] || {}),
+        ...updates,
+        year: '2026',
+      },
+    };
 
-  await pushUpdatedManifestToGoogleDriveFromClient(
-    inMemoryDriveState.filesIndexByPoint,
-    updatedRecordsMeta,
-    inMemoryDriveState.pointNotes,
-    inMemoryDriveState.deletedFileIds
-  );
+    inMemoryDriveState = {
+      ...inMemoryDriveState,
+      updatedAt: new Date().toISOString(),
+      recordsMeta: updatedRecordsMeta,
+    };
+
+    if (!isStaticGitHubPagesHost()) {
+      try {
+        const res = await fetch('/api/drive/records-meta', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ recordNo, updates }),
+        });
+        if (res.ok) {
+          succeeded = true;
+          return;
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    await pushUpdatedManifestToGoogleDriveFromClient(
+      inMemoryDriveState.filesIndexByPoint,
+      updatedRecordsMeta,
+      inMemoryDriveState.pointNotes,
+      inMemoryDriveState.deletedFileIds
+    );
+    succeeded = true;
+  } finally {
+    finishTrackedDriveWrite(succeeded);
+  }
+}
+
+/**
+ * Toggles lock state for a Point, Misal Cover Record, or individual Evidence File and syncs to Google Drive.
+ */
+export async function syncLockStateDirectlyToDrive(
+  targetType: LockTargetType,
+  targetId: string,
+  locked: boolean
+): Promise<DriveLockState> {
+  beginTrackedDriveWrite();
+  let succeeded = false;
+  try {
+    const nextLocks = applyLockToggle(inMemoryDriveState.locks, targetType, targetId, locked);
+    inMemoryDriveState = {
+      ...inMemoryDriveState,
+      updatedAt: new Date().toISOString(),
+      locks: nextLocks,
+    };
+
+    if (!isStaticGitHubPagesHost()) {
+      try {
+        const res = await fetch('/api/drive/locks', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ targetType, targetId, locked }),
+        });
+        if (res.ok) {
+          succeeded = true;
+          return nextLocks;
+        }
+      } catch {
+        // fall through to direct manifest push
+      }
+    }
+
+    await pushUpdatedManifestToGoogleDriveFromClient(
+      inMemoryDriveState.filesIndexByPoint,
+      inMemoryDriveState.recordsMeta,
+      inMemoryDriveState.pointNotes,
+      inMemoryDriveState.deletedFileIds,
+      nextLocks
+    );
+    succeeded = true;
+    return nextLocks;
+  } finally {
+    finishTrackedDriveWrite(succeeded);
+  }
 }
 
 export function loadSavedRecordsMeta(): NqasMisalRecord[] {
@@ -971,6 +1183,10 @@ export function loadSavedFilesByPoint(): Record<string, EvidenceFile[]> {
 
 export function loadSavedPointNotes(): Record<string, string> {
   return inMemoryDriveState.pointNotes || {};
+}
+
+export function loadSavedLocks(): DriveLockState {
+  return inMemoryDriveState.locks || EMPTY_LOCK_STATE;
 }
 
 export function loadCloudConfig(): CloudSyncConfig {

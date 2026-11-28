@@ -251,3 +251,176 @@ export function buildChartDataFromStats(stats: NqasProgressStats): NqasChartData
   return { pieData, areaBarData };
 }
 
+export interface DriveLockState {
+  lockedPoints: Record<string, boolean>;
+  lockedRecords: Record<string, boolean>;
+  lockedFileIds: Record<string, boolean>;
+}
+
+export type LockTargetType = 'point' | 'record' | 'file';
+
+export const EMPTY_LOCK_STATE: DriveLockState = {
+  lockedPoints: {},
+  lockedRecords: {},
+  lockedFileIds: {},
+};
+
+export const SAFE_DELETE_CONFIRM_WORD = 'DELETE';
+
+function cleanBooleanMap(raw?: Record<string, boolean> | null): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of Object.keys(raw)) {
+    if (raw[key] === true) {
+      out[key] = true;
+    }
+  }
+  return out;
+}
+
+export function normalizeLockState(input?: Partial<DriveLockState> | null): DriveLockState {
+  return {
+    lockedPoints: cleanBooleanMap(input?.lockedPoints),
+    lockedRecords: cleanBooleanMap(input?.lockedRecords),
+    lockedFileIds: cleanBooleanMap(input?.lockedFileIds),
+  };
+}
+
+export function isPointLocked(
+  pointId: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  if (!pointId || !lockState?.lockedPoints) return false;
+  return Boolean(lockState.lockedPoints[pointId]);
+}
+
+export function isRecordLocked(
+  recordNo: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  if (!recordNo || !lockState?.lockedRecords) return false;
+  return Boolean(lockState.lockedRecords[recordNo]);
+}
+
+export function isFileLocked(
+  fileId: string,
+  pointId: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  if (!lockState) return false;
+  if (fileId && lockState.lockedFileIds && lockState.lockedFileIds[fileId]) {
+    return true;
+  }
+  if (pointId && lockState.lockedPoints && lockState.lockedPoints[pointId]) {
+    return true;
+  }
+  return false;
+}
+
+export function canEditPoint(
+  pointId: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  return !isPointLocked(pointId, lockState);
+}
+
+export function canEditRecord(
+  recordNo: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  return !isRecordLocked(recordNo, lockState);
+}
+
+export function canDeleteFile(
+  fileId: string,
+  pointId: string,
+  lockState?: Partial<DriveLockState> | null
+): boolean {
+  return !isFileLocked(fileId, pointId, lockState);
+}
+
+export function applyLockToggle(
+  lockState: Partial<DriveLockState> | null | undefined,
+  targetType: LockTargetType,
+  targetId: string,
+  locked: boolean
+): DriveLockState {
+  const next = normalizeLockState(lockState);
+  if (!targetId) return next;
+
+  if (targetType === 'point') {
+    if (locked) next.lockedPoints[targetId] = true;
+    else delete next.lockedPoints[targetId];
+  } else if (targetType === 'record') {
+    if (locked) next.lockedRecords[targetId] = true;
+    else delete next.lockedRecords[targetId];
+  } else if (targetType === 'file') {
+    if (locked) next.lockedFileIds[targetId] = true;
+    else delete next.lockedFileIds[targetId];
+  }
+
+  return next;
+}
+
+export function isDeleteConfirmationValid(
+  inputText: string,
+  isAcknowledged: boolean,
+  expectedConfirmWord: string = SAFE_DELETE_CONFIRM_WORD
+): boolean {
+  if (!isAcknowledged) return false;
+  return inputText.trim().toUpperCase() === expectedConfirmWord.trim().toUpperCase();
+}
+
+export type DriveSyncStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+export interface UploadProgressSnapshot {
+  pointId: string;
+  recordNo: string;
+  rrNo: string;
+  totalFiles: number;
+  completedFiles: number;
+  failedFiles: number;
+  currentFileName: string;
+  percent: number;
+}
+
+export function normalizeSelectedFiles<T>(files: ArrayLike<T> | null | undefined): T[] {
+  if (!files) return [];
+  return Array.from(files);
+}
+
+export function computeUploadProgress(params: {
+  pointId: string;
+  recordNo: string;
+  rrNo: string;
+  totalFiles: number;
+  completedFiles: number;
+  failedFiles?: number;
+  currentFileName: string;
+}): UploadProgressSnapshot {
+  const totalFiles = Math.max(0, Math.floor(params.totalFiles));
+  const completedFiles = Math.min(totalFiles, Math.max(0, Math.floor(params.completedFiles)));
+  const failedFiles = Math.min(totalFiles, Math.max(0, Math.floor(params.failedFiles || 0)));
+  const processed = Math.min(totalFiles, completedFiles + failedFiles);
+  const percent = totalFiles > 0 ? Math.round((processed / totalFiles) * 100) : 0;
+
+  return {
+    pointId: params.pointId,
+    recordNo: params.recordNo,
+    rrNo: params.rrNo,
+    totalFiles,
+    completedFiles,
+    failedFiles,
+    currentFileName: params.currentFileName,
+    percent,
+  };
+}
+
+export function nextDriveSyncStatus(
+  activeWriteCount: number,
+  lastWriteSucceeded = true
+): DriveSyncStatus {
+  if (activeWriteCount > 0) return 'saving';
+  return lastWriteSucceeded ? 'saved' : 'error';
+}
+

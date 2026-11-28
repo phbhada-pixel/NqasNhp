@@ -42,6 +42,9 @@ export interface DriveManifestState {
       year?: string;
     }
   >;
+  lockedPoints?: Record<string, boolean>;
+  lockedRecords?: Record<string, boolean>;
+  lockedFileIds?: Record<string, boolean>;
 }
 
 function readPointerManifestId(): string {
@@ -68,6 +71,9 @@ let authoritativeServerState: DriveManifestState = {
   deletedFileIds: [],
   pointNotes: {},
   recordsMeta: {},
+  lockedPoints: {},
+  lockedRecords: {},
+  lockedFileIds: {},
 };
 
 function persistPointerManifestId(): void {
@@ -179,6 +185,9 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
         deletedFileIds?: string[];
         pointNotes?: Record<string, string>;
         recordsMeta?: DriveManifestState['recordsMeta'];
+        lockedPoints?: Record<string, boolean>;
+        lockedRecords?: Record<string, boolean>;
+        lockedFileIds?: Record<string, boolean>;
       };
       if (
         scriptJson &&
@@ -198,6 +207,9 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
           deletedFileIds: scriptJson.deletedFileIds || [],
           pointNotes: scriptJson.pointNotes || {},
           recordsMeta: scriptJson.recordsMeta || {},
+          lockedPoints: scriptJson.lockedPoints || {},
+          lockedRecords: scriptJson.lockedRecords || {},
+          lockedFileIds: scriptJson.lockedFileIds || {},
         };
         hasHydratedFromDrive = true;
         pruneMemoryCacheToActiveFiles();
@@ -231,6 +243,9 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
       deletedFileIds: parsed.deletedFileIds || [],
       pointNotes: parsed.pointNotes || {},
       recordsMeta: parsed.recordsMeta || {},
+      lockedPoints: parsed.lockedPoints || {},
+      lockedRecords: parsed.lockedRecords || {},
+      lockedFileIds: parsed.lockedFileIds || {},
     };
     hasHydratedFromDrive = true;
     pruneMemoryCacheToActiveFiles();
@@ -302,6 +317,9 @@ async function startServer() {
         deletedFileIds: authoritativeServerState.deletedFileIds || [],
         recordsMeta: authoritativeServerState.recordsMeta || {},
         pointNotes: authoritativeServerState.pointNotes || {},
+        lockedPoints: authoritativeServerState.lockedPoints || {},
+        lockedRecords: authoritativeServerState.lockedRecords || {},
+        lockedFileIds: authoritativeServerState.lockedFileIds || {},
       });
     } catch (err) {
       res.status(500).json({
@@ -338,6 +356,15 @@ async function startServer() {
 
       if (!pointId || !dataUrl || !fileName) {
         res.status(400).json({ ok: false, error: 'Missing required file upload parameters.' });
+        return;
+      }
+
+      if (authoritativeServerState.lockedPoints?.[pointId]) {
+        res.status(403).json({
+          ok: false,
+          locked: true,
+          error: 'हा मुद्दा लॉक केलेला आहे. अपलोड करण्यासाठी आधी अनलॉक करा.',
+        });
         return;
       }
 
@@ -534,7 +561,31 @@ async function startServer() {
         await hydrateFromRemoteGoogleDriveOnce();
       }
       const { fileId } = req.params;
-      const pointId = typeof req.query.pointId === 'string' ? req.query.pointId : '';
+      let pointId = typeof req.query.pointId === 'string' ? req.query.pointId : '';
+      if (!pointId) {
+        for (const pid of Object.keys(authoritativeServerState.filesByPoint || {})) {
+          if (
+            (authoritativeServerState.filesByPoint[pid] || []).some(
+              (f) => f.id === fileId || f.driveFileId === fileId
+            )
+          ) {
+            pointId = pid;
+            break;
+          }
+        }
+      }
+
+      if (
+        authoritativeServerState.lockedFileIds?.[fileId] ||
+        (pointId && authoritativeServerState.lockedPoints?.[pointId])
+      ) {
+        res.status(403).json({
+          ok: false,
+          locked: true,
+          error: 'ही फाईल किंवा मुद्दा लॉक केलेला आहे. डिलीट करण्यासाठी आधी अनलॉक करा.',
+        });
+        return;
+      }
 
       memoryFileBufferCache.delete(fileId);
 
@@ -603,6 +654,14 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Missing pointId' });
         return;
       }
+      if (authoritativeServerState.lockedPoints?.[pointId]) {
+        res.status(403).json({
+          ok: false,
+          locked: true,
+          error: 'हा मुद्दा लॉक केलेला आहे. माहिती बदलण्यासाठी आधी अनलॉक करा.',
+        });
+        return;
+      }
       authoritativeServerState.pointNotes = authoritativeServerState.pointNotes || {};
       const trimmed = (note || '').trim();
       if (trimmed) {
@@ -646,6 +705,14 @@ async function startServer() {
         res.status(400).json({ ok: false, error: 'Missing recordNo or updates' });
         return;
       }
+      if (authoritativeServerState.lockedRecords?.[recordNo]) {
+        res.status(403).json({
+          ok: false,
+          locked: true,
+          error: 'हे मिसल कव्हर रेकॉर्ड लॉक केलेले आहे.',
+        });
+        return;
+      }
 
       authoritativeServerState.recordsMeta = authoritativeServerState.recordsMeta || {};
       authoritativeServerState.recordsMeta[recordNo] = {
@@ -657,6 +724,61 @@ async function startServer() {
       lastRemoteHydrateAt = Date.now();
 
       res.json({ ok: true, recordsMeta: authoritativeServerState.recordsMeta });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      activeMutations = Math.max(0, activeMutations - 1);
+    }
+  });
+
+  // POST /api/drive/locks -> Toggles permanent data lock on a Point, Misal Cover Record, or File
+  app.post('/api/drive/locks', async (req, res) => {
+    activeMutations++;
+    try {
+      if (!hasHydratedFromDrive) {
+        await hydrateFromRemoteGoogleDriveOnce();
+      }
+      const { targetType, targetId, locked } = req.body as {
+        targetType: 'point' | 'record' | 'file';
+        targetId: string;
+        locked: boolean;
+      };
+
+      if (!targetType || !targetId || typeof locked !== 'boolean') {
+        res.status(400).json({ ok: false, error: 'Missing targetType, targetId, or locked' });
+        return;
+      }
+
+      authoritativeServerState.lockedPoints = authoritativeServerState.lockedPoints || {};
+      authoritativeServerState.lockedRecords = authoritativeServerState.lockedRecords || {};
+      authoritativeServerState.lockedFileIds = authoritativeServerState.lockedFileIds || {};
+
+      if (targetType === 'point') {
+        if (locked) authoritativeServerState.lockedPoints[targetId] = true;
+        else delete authoritativeServerState.lockedPoints[targetId];
+      } else if (targetType === 'record') {
+        if (locked) authoritativeServerState.lockedRecords[targetId] = true;
+        else delete authoritativeServerState.lockedRecords[targetId];
+      } else if (targetType === 'file') {
+        if (locked) authoritativeServerState.lockedFileIds[targetId] = true;
+        else delete authoritativeServerState.lockedFileIds[targetId];
+      } else {
+        res.status(400).json({ ok: false, error: 'Invalid targetType' });
+        return;
+      }
+
+      await syncManifestToGoogleDrive();
+      lastRemoteHydrateAt = Date.now();
+
+      res.json({
+        ok: true,
+        lockedPoints: authoritativeServerState.lockedPoints,
+        lockedRecords: authoritativeServerState.lockedRecords,
+        lockedFileIds: authoritativeServerState.lockedFileIds,
+      });
     } catch (err) {
       res.status(500).json({
         ok: false,

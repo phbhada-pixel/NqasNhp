@@ -838,7 +838,10 @@ function doGet(e) {
         filesByPoint: mergedState.filesByPoint || {},
         deletedFileIds: mergedState.deletedFileIds || [],
         pointNotes: mergedState.pointNotes || {},
-        recordsMeta: mergedState.recordsMeta || {}
+        recordsMeta: mergedState.recordsMeta || {},
+        lockedPoints: mergedState.lockedPoints || {},
+        lockedRecords: mergedState.lockedRecords || {},
+        lockedFileIds: mergedState.lockedFileIds || {}
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -879,7 +882,7 @@ function findOrCreateManifestFile_(rootFolder, initialJson) {
   }
   var created = rootFolder.createFile(
     "_NQAS_2026_DRIVE_MANIFEST.json",
-    initialJson || JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {} }),
+    initialJson || JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {}, lockedPoints: {}, lockedRecords: {}, lockedFileIds: {} }),
     "application/json"
   );
   try {
@@ -889,7 +892,7 @@ function findOrCreateManifestFile_(rootFolder, initialJson) {
 }
 
 function readManifestFromRoot_(rootFolder) {
-  var empty = { version: 1, updatedAt: "", manifestFileId: "", filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {} };
+  var empty = { version: 1, updatedAt: "", manifestFileId: "", filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {}, lockedPoints: {}, lockedRecords: {}, lockedFileIds: {} };
   try {
     var f = getLatestNonTrashedFileByName_(rootFolder, "_NQAS_2026_DRIVE_MANIFEST.json");
     if (f) {
@@ -1022,7 +1025,10 @@ function scanSubfoldersIntoState_(rootFolder, state) {
         filesByPoint: state.filesByPoint,
         deletedFileIds: state.deletedFileIds,
         pointNotes: state.pointNotes || {},
-        recordsMeta: state.recordsMeta || {}
+        recordsMeta: state.recordsMeta || {},
+        lockedPoints: state.lockedPoints || {},
+        lockedRecords: state.lockedRecords || {},
+        lockedFileIds: state.lockedFileIds || {}
       }));
       state.manifestFileId = mf.getId();
     } catch (syncErr) {}
@@ -1062,8 +1068,18 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Delete file from Google Drive & prune from manifest immediately
+    // Delete file from Google Drive & prune from manifest immediately (blocked if locked)
     if (action === "deleteNqasFile" && payload.fileId) {
+      var curLockState = readManifestFromRoot_(rootFolder);
+      var lockedFilesMap = curLockState.lockedFileIds || {};
+      var lockedPointsMap = curLockState.lockedPoints || {};
+      if (lockedFilesMap[payload.fileId] || (payload.pointId && lockedPointsMap[payload.pointId])) {
+        return ContentService.createTextOutput(JSON.stringify({
+          ok: false,
+          locked: true,
+          error: "File or parent point is locked and cannot be deleted."
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
       try {
         DriveApp.getFileById(payload.fileId).setTrashed(true);
       } catch (delErr) {}

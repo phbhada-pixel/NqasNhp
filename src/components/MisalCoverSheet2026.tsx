@@ -7,33 +7,52 @@ import {
   Download,
   Printer,
   Camera,
+  Lock,
+  Unlock,
+  Trash2,
+  Loader2,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord, NqasReferencePoint } from '../data/nqasData';
+import { UploadProgressSnapshot, normalizeSelectedFiles } from '../utils/nqasLogic';
 import { downloadEvidenceFile } from '../utils/storageService';
 
 interface MisalCoverSheet2026Props {
   record: NqasMisalRecord;
   filesByPoint: Record<string, EvidenceFile[]>;
+  isRecordLocked?: boolean;
+  lockedPoints?: Record<string, boolean>;
+  lockedFileIds?: Record<string, boolean>;
+  onToggleRecordLock?: (recordNo: string, locked: boolean) => void;
+  onToggleFileLock?: (fileId: string, locked: boolean) => void;
+  onRequestSafeDeleteFile?: (file: EvidenceFile, point: NqasReferencePoint) => void;
   onUpdateRecordMeta: (
     recordNo: string,
     updates: Partial<
       Pick<NqasMisalRecord, 'department' | 'fileNo' | 'startDate' | 'endDate' | 'year'>
     >
   ) => void;
-  onUploadFilesForPoint: (point: NqasReferencePoint, fileList: FileList) => void;
+  onUploadFilesForPoint: (point: NqasReferencePoint, fileList: FileList | File[]) => void;
   onQuickSampleForPoint: (point: NqasReferencePoint, type: 'pdf' | 'photo') => void;
   onOpenCombinedPdf: (record: NqasMisalRecord, pointId?: string) => void;
   onPreviewSingleFile: (file: EvidenceFile, point: NqasReferencePoint) => void;
+  uploadProgress?: UploadProgressSnapshot | null;
 }
 
 export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
   record,
   filesByPoint,
+  isRecordLocked = false,
+  lockedPoints = {},
+  lockedFileIds = {},
+  onToggleRecordLock,
+  onToggleFileLock,
+  onRequestSafeDeleteFile,
   onUpdateRecordMeta,
   onUploadFilesForPoint,
   onQuickSampleForPoint,
   onOpenCombinedPdf,
   onPreviewSingleFile,
+  uploadProgress = null,
 }) => {
   return (
     <div className="bg-white border border-slate-300 rounded-lg p-4 md:p-8 max-w-5xl mx-auto">
@@ -49,6 +68,30 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleRecordLock && (
+            <button
+              type="button"
+              aria-pressed={isRecordLocked}
+              onClick={() => onToggleRecordLock(record.recordNo, !isRecordLocked)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isRecordLocked
+                  ? 'text-amber-950 bg-amber-100 hover:bg-amber-200 border-amber-400'
+                  : 'text-slate-800 bg-slate-100 hover:bg-slate-200 border-slate-300'
+              }`}
+            >
+              {isRecordLocked ? (
+                <>
+                  <Lock className="w-4 h-4 text-amber-800" />
+                  <span>मिसल कव्हर लॉक आहे (अनलॉक करा)</span>
+                </>
+              ) : (
+                <>
+                  <Unlock className="w-4 h-4 text-slate-700" />
+                  <span>मिसल कव्हर माहिती लॉक करा</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onOpenCombinedPdf(record)}
@@ -67,6 +110,15 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
           </button>
         </div>
       </div>
+
+      {isRecordLocked && (
+        <div className="no-print mb-4 px-3.5 py-2.5 bg-amber-50 border-2 border-amber-300 rounded-md flex items-center gap-2 text-xs md:text-sm font-extrabold text-amber-950">
+          <Lock className="w-4 h-4 text-amber-800 shrink-0" />
+          <span>
+            न बदलणारा डेटा लॉक केलेला आहे: वर्ष, विभाग, फाईल नंबर आणि दिनांक आता लॉक आहेत. बदल करण्यासाठी वरील अनलॉक बटण दाबा.
+          </span>
+        </div>
+      )}
 
       {/* Official Misal Cover Layout replicating the attached PDF */}
       <div className="space-y-3 text-slate-900">
@@ -103,10 +155,14 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 id={`misal-year-${record.recordNo}`}
                 type="text"
                 value={record.year}
+                readOnly={isRecordLocked}
+                disabled={isRecordLocked}
                 onChange={(e) =>
                   onUpdateRecordMeta(record.recordNo, { year: e.target.value })
                 }
-                className="font-mono font-bold text-sm md:text-base text-blue-950 bg-transparent border-b border-dashed border-slate-400 focus:border-blue-700 focus:outline-none w-20 tabular-nums"
+                className={`font-mono font-bold text-sm md:text-base text-blue-950 border-b border-dashed border-slate-400 focus:border-blue-700 focus:outline-none w-20 tabular-nums ${
+                  isRecordLocked ? 'bg-amber-50/70 cursor-not-allowed' : 'bg-transparent'
+                }`}
               />
             </div>
             <span className="text-xs font-mono text-slate-500 tabular-nums">
@@ -128,10 +184,14 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
               id={`misal-dept-${record.recordNo}`}
               type="text"
               value={record.department}
+              readOnly={isRecordLocked}
+              disabled={isRecordLocked}
               onChange={(e) =>
                 onUpdateRecordMeta(record.recordNo, { department: e.target.value })
               }
-              className="text-sm font-semibold text-slate-900 bg-transparent border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full"
+              className={`text-sm font-semibold text-slate-900 border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full ${
+                isRecordLocked ? 'bg-amber-50/70 cursor-not-allowed' : 'bg-transparent'
+              }`}
             />
           </div>
           <div className="md:col-span-4 border-2 border-slate-800 px-3 py-2 flex items-center gap-2">
@@ -145,10 +205,14 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
               id={`misal-file-${record.recordNo}`}
               type="text"
               value={record.fileNo}
+              readOnly={isRecordLocked}
+              disabled={isRecordLocked}
               onChange={(e) =>
                 onUpdateRecordMeta(record.recordNo, { fileNo: e.target.value })
               }
-              className="text-sm font-mono font-semibold text-slate-900 bg-transparent border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full tabular-nums"
+              className={`text-sm font-mono font-semibold text-slate-900 border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full tabular-nums ${
+                isRecordLocked ? 'bg-amber-50/70 cursor-not-allowed' : 'bg-transparent'
+              }`}
             />
           </div>
           <div className="md:col-span-4 border-2 border-slate-800 px-3 py-2 flex items-center gap-2">
@@ -178,10 +242,14 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 type="text"
                 aria-label="Start Date प्रारंभीक दिनांक"
                 value={record.startDate}
+                readOnly={isRecordLocked}
+                disabled={isRecordLocked}
                 onChange={(e) =>
                   onUpdateRecordMeta(record.recordNo, { startDate: e.target.value })
                 }
-                className="font-mono font-bold text-xs md:text-sm text-blue-950 text-center bg-transparent border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full max-w-[110px] tabular-nums"
+                className={`font-mono font-bold text-xs md:text-sm text-blue-950 text-center border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full max-w-[110px] tabular-nums ${
+                  isRecordLocked ? 'bg-amber-50/70 cursor-not-allowed' : 'bg-transparent'
+                }`}
               />
             </div>
             <div className="col-span-6 py-3 px-2 md:px-4 border-r-2 border-slate-800 text-left">
@@ -200,10 +268,14 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 type="text"
                 aria-label="End Date समाप्ती दिनांक"
                 value={record.endDate}
+                readOnly={isRecordLocked}
+                disabled={isRecordLocked}
                 onChange={(e) =>
                   onUpdateRecordMeta(record.recordNo, { endDate: e.target.value })
                 }
-                className="font-mono font-semibold text-xs md:text-sm text-slate-800 text-center bg-transparent border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full max-w-[110px] tabular-nums"
+                className={`font-mono font-semibold text-xs md:text-sm text-slate-800 text-center border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full max-w-[110px] tabular-nums ${
+                  isRecordLocked ? 'bg-amber-50/70 cursor-not-allowed' : 'bg-transparent'
+                }`}
               />
             </div>
           </div>
@@ -233,6 +305,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
               {record.points.map((pt) => {
                 const ptFiles = filesByPoint[pt.id] || [];
                 const completed = ptFiles.length > 0;
+                const ptLocked = Boolean(lockedPoints[pt.id]);
                 return (
                   <tr key={pt.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="border-r-2 border-slate-800 py-3.5 px-2 text-center font-mono font-extrabold text-base text-slate-950 tabular-nums align-top">
@@ -260,7 +333,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                           {pt.marathiAssessmentMethod}
                         </div>
                       </div>
-                      <div className="no-print mt-1 flex items-center gap-2 text-sm font-extrabold">
+                      <div className="no-print mt-1 flex flex-wrap items-center gap-2 text-sm font-extrabold">
                         {completed ? (
                           <span className="text-emerald-800">
                             ✓ पूर्ण (Completed · {ptFiles.length}{' '}
@@ -269,6 +342,12 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                         ) : (
                           <span className="text-amber-800">
                             ○ राहिलेला मुद्दा (Pending Upload)
+                          </span>
+                        )}
+                        {ptLocked && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-extrabold bg-amber-100 text-amber-950 border border-amber-300 rounded">
+                            <Lock className="w-3 h-3" />
+                            <span>मुद्दा लॉक</span>
                           </span>
                         )}
                       </div>
@@ -281,93 +360,169 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                     </td>
                     <td className="no-print py-3 px-3 align-top">
                       <div className="space-y-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <label
-                            htmlFor={`cover-upload-${pt.id}`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>PDF / Photo</span>
-                            <input
-                              id={`cover-upload-${pt.id}`}
-                              type="file"
-                              accept="application/pdf,image/jpeg,image/png"
-                              multiple
-                              className="sr-only"
-                              onChange={(e) => {
-                                if (e.target.files && e.target.files.length > 0) {
-                                  onUploadFilesForPoint(pt, e.target.files);
+                        {ptLocked ? (
+                          <div className="px-2.5 py-1.5 text-xs font-extrabold text-amber-950 bg-amber-50 border border-amber-300 rounded inline-flex items-center gap-1.5">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>हा मुद्दा लॉक आहे (अपलोड बंद)</span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <label
+                              htmlFor={`cover-upload-${pt.id}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>PDF / Photo</span>
+                              <input
+                                id={`cover-upload-${pt.id}`}
+                                type="file"
+                                accept="application/pdf,image/jpeg,image/png"
+                                multiple
+                                className="sr-only"
+                                onChange={(e) => {
+                                  const picked = normalizeSelectedFiles(e.target.files);
                                   e.target.value = '';
-                                }
-                              }}
-                            />
-                          </label>
+                                  if (picked.length > 0) {
+                                    onUploadFilesForPoint(pt, picked);
+                                  }
+                                }}
+                              />
+                            </label>
 
-                          {/* Mobile & PC Camera Capture Button */}
-                          <label
-                            htmlFor={`cover-camera-${pt.id}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded cursor-pointer transition-colors whitespace-nowrap shrink-0"
-                            title="Capture photo directly from Mobile Camera"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            <span>कॅमेरा</span>
-                            <input
-                              id={`cover-camera-${pt.id}`}
-                              type="file"
-                              accept="image/*"
-                              capture="environment"
-                              className="sr-only"
-                              onChange={(e) => {
-                                if (e.target.files && e.target.files.length > 0) {
-                                  onUploadFilesForPoint(pt, e.target.files);
+                            {/* Mobile & PC Camera Capture Button */}
+                            <label
+                              htmlFor={`cover-camera-${pt.id}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                              title="Capture photo directly from Mobile Camera"
+                            >
+                              <Camera className="w-3.5 h-3.5" />
+                              <span>कॅमेरा</span>
+                              <input
+                                id={`cover-camera-${pt.id}`}
+                                type="file"
+                                accept="image/*"
+                                capture="environment"
+                                className="sr-only"
+                                onChange={(e) => {
+                                  const picked = normalizeSelectedFiles(e.target.files);
                                   e.target.value = '';
-                                }
-                              }}
-                            />
-                          </label>
+                                  if (picked.length > 0) {
+                                    onUploadFilesForPoint(pt, picked);
+                                  }
+                                }}
+                              />
+                            </label>
 
-                          <button
-                            type="button"
-                            onClick={() => onQuickSampleForPoint(pt, 'pdf')}
-                            className="px-2 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                            title="Attach sample 2026 PDF evidence"
-                          >
-                            + Sample PDF
-                          </button>
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => onQuickSampleForPoint(pt, 'pdf')}
+                              className="px-2 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              title="Attach sample 2026 PDF evidence"
+                            >
+                              + Sample PDF
+                            </button>
+                          </div>
+                        )}
+
+                        {uploadProgress && uploadProgress.pointId === pt.id && (
+                          <div className="bg-blue-50 border border-blue-300 rounded p-2 space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-blue-950">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700 shrink-0" />
+                                <span className="truncate">{uploadProgress.currentFileName}</span>
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0">
+                                {uploadProgress.completedFiles}/{uploadProgress.totalFiles} ({uploadProgress.percent}%)
+                              </span>
+                            </div>
+                            <div
+                              role="progressbar"
+                              aria-valuenow={uploadProgress.percent}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label="Upload progress"
+                              className="w-full h-2 bg-blue-200 rounded-full overflow-hidden"
+                            >
+                              <div
+                                className="h-full bg-blue-700 transition-all duration-200"
+                                style={{ width: `${Math.max(4, uploadProgress.percent)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         {ptFiles.length > 0 && (
                           <div className="space-y-1 pt-1">
-                            {ptFiles.map((file) => (
-                              <div
-                                key={file.id}
-                                className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1"
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onPreviewSingleFile(file, pt)}
-                                  className="flex items-center gap-1.5 text-left text-blue-700 hover:underline truncate cursor-pointer"
+                            {ptFiles.map((file) => {
+                              const fileLocked = ptLocked || Boolean(lockedFileIds[file.id]);
+                              return (
+                                <div
+                                  key={file.id}
+                                  className="flex items-center justify-between gap-2 text-xs bg-slate-50 border border-slate-200 rounded px-2 py-1"
                                 >
-                                  {file.mimeType === 'application/pdf' ? (
-                                    <FileText className="w-3.5 h-3.5 shrink-0 text-red-600" />
-                                  ) : (
-                                    <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
-                                  )}
-                                  <span className="truncate max-w-[130px]">{file.name}</span>
-                                </button>
-                                <div className="flex items-center gap-1.5 shrink-0">
                                   <button
                                     type="button"
-                                    onClick={() => void downloadEvidenceFile(file)}
-                                    className="text-slate-500 hover:text-slate-900 shrink-0 cursor-pointer"
-                                    title={`Download ${file.name}`}
-                                    aria-label={`Download ${file.name}`}
+                                    onClick={() => onPreviewSingleFile(file, pt)}
+                                    className="flex items-center gap-1.5 text-left text-blue-700 hover:underline truncate cursor-pointer"
                                   >
-                                    <Download className="w-3.5 h-3.5" />
+                                    {file.mimeType === 'application/pdf' ? (
+                                      <FileText className="w-3.5 h-3.5 shrink-0 text-red-600" />
+                                    ) : (
+                                      <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                                    )}
+                                    <span className="truncate max-w-[120px]">{file.name}</span>
                                   </button>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {onToggleFileLock && (
+                                      <button
+                                        type="button"
+                                        disabled={ptLocked}
+                                        onClick={() =>
+                                          onToggleFileLock(file.id, !Boolean(lockedFileIds[file.id]))
+                                        }
+                                        aria-label={
+                                          fileLocked
+                                            ? `Unlock ${file.name}`
+                                            : `Lock ${file.name}`
+                                        }
+                                        className={`shrink-0 cursor-pointer disabled:opacity-60 ${
+                                          fileLocked
+                                            ? 'text-amber-700 hover:text-amber-900'
+                                            : 'text-slate-500 hover:text-slate-900'
+                                        }`}
+                                        title={fileLocked ? 'फाईल लॉक आहे' : 'फाईल लॉक करा'}
+                                      >
+                                        {fileLocked ? (
+                                          <Lock className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <Unlock className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void downloadEvidenceFile(file)}
+                                      className="text-slate-500 hover:text-slate-900 shrink-0 cursor-pointer"
+                                      title={`Download ${file.name}`}
+                                      aria-label={`Download ${file.name}`}
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                    </button>
+                                    {onRequestSafeDeleteFile && !fileLocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onRequestSafeDeleteFile(file, pt)}
+                                        aria-label={`Delete ${file.name}`}
+                                        className="text-slate-500 hover:text-red-600 shrink-0 cursor-pointer"
+                                        title="सुरक्षित डिलीट (Safe Delete)"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>

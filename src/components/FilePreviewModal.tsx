@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Download, Trash2, Layers } from 'lucide-react';
+import { X, Download, Trash2, Layers, Lock } from 'lucide-react';
 import { EvidenceFile, NqasReferencePoint } from '../data/nqasData';
 import {
   ContinuousEvidencePage,
@@ -18,19 +18,20 @@ import {
 interface FilePreviewModalProps {
   file: EvidenceFile | null;
   point: NqasReferencePoint | null;
+  isLocked?: boolean;
   onClose: () => void;
-  onDeleteFile: (fileId: string, pointId: string) => void;
+  onRequestSafeDelete: (file: EvidenceFile, point: NqasReferencePoint) => void;
   onOpenCombinedForPoint: (point: NqasReferencePoint) => void;
 }
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   file,
   point,
+  isLocked = false,
   onClose,
-  onDeleteFile,
+  onRequestSafeDelete,
   onOpenCombinedForPoint,
 }) => {
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [pages, setPages] = useState<ContinuousEvidencePage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
   const [resolvedPhotoUrl, setResolvedPhotoUrl] = useState<string>('');
@@ -150,26 +151,22 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               <Download className="w-3.5 h-3.5" />
               <span>Download</span>
             </button>
-            {!confirmDelete ? (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md transition-colors cursor-pointer"
+            {isLocked ? (
+              <span
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-extrabold text-amber-900 bg-amber-100 border border-amber-300 rounded-md"
+                title="फाईल लॉक केलेली आहे (Locked)"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
+                <Lock className="w-3.5 h-3.5" />
+                <span>लॉक आहे</span>
+              </span>
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  onDeleteFile(file.id, point.id);
-                  setConfirmDelete(false);
-                  onClose();
-                }}
-                className="px-2.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer"
+                onClick={() => onRequestSafeDelete(file, point)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md transition-colors cursor-pointer"
               >
-                Confirm Delete
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Safe Delete</span>
               </button>
             )}
             <button

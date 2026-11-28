@@ -378,3 +378,123 @@ test('storageService initial state starts clean without localStorage resurrectio
   assert.equal(loadSavedRecordsMeta().length, 54);
 });
 
+test('DriveLockState helpers protect locked points, records, and individual files', async () => {
+  const {
+    EMPTY_LOCK_STATE,
+    applyLockToggle,
+    canDeleteFile,
+    canEditPoint,
+    canEditRecord,
+    isFileLocked,
+    isPointLocked,
+    isRecordLocked,
+    normalizeLockState,
+  } = await import('./nqasLogic');
+
+  let locks = normalizeLockState(EMPTY_LOCK_STATE);
+  assert.equal(canEditPoint('ME_A4.1_1', locks), true);
+  assert.equal(canEditRecord('ME A4.1', locks), true);
+  assert.equal(canDeleteFile('file_1', 'ME_A4.1_1', locks), true);
+
+  // Locking a point protects both editing that point AND deleting any file attached to it
+  locks = applyLockToggle(locks, 'point', 'ME_A4.1_1', true);
+  assert.equal(isPointLocked('ME_A4.1_1', locks), true);
+  assert.equal(canEditPoint('ME_A4.1_1', locks), false);
+  assert.equal(isFileLocked('file_1', 'ME_A4.1_1', locks), true);
+  assert.equal(canDeleteFile('file_1', 'ME_A4.1_1', locks), false);
+  assert.equal(canDeleteFile('file_other', 'ME_A4.1_2', locks), true);
+
+  // Locking an individual file protects it even after the parent point is unlocked
+  locks = applyLockToggle(locks, 'file', 'file_1', true);
+  locks = applyLockToggle(locks, 'point', 'ME_A4.1_1', false);
+  assert.equal(canEditPoint('ME_A4.1_1', locks), true);
+  assert.equal(canDeleteFile('file_1', 'ME_A4.1_1', locks), false);
+  assert.equal(canDeleteFile('file_2', 'ME_A4.1_1', locks), true);
+
+  // Unlocking the file restores delete permission
+  locks = applyLockToggle(locks, 'file', 'file_1', false);
+  assert.equal(canDeleteFile('file_1', 'ME_A4.1_1', locks), true);
+
+  // Locking a Misal Cover record protects permanent metadata fields
+  locks = applyLockToggle(locks, 'record', 'ME A4.1', true);
+  assert.equal(isRecordLocked('ME A4.1', locks), true);
+  assert.equal(canEditRecord('ME A4.1', locks), false);
+  locks = applyLockToggle(locks, 'record', 'ME A4.1', false);
+  assert.equal(canEditRecord('ME A4.1', locks), true);
+});
+
+test('isDeleteConfirmationValid requires both acknowledgement checkbox and DELETE confirmation text', async () => {
+  const { isDeleteConfirmationValid } = await import('./nqasLogic');
+
+  assert.equal(isDeleteConfirmationValid('', false), false);
+  assert.equal(isDeleteConfirmationValid('DELETE', false), false);
+  assert.equal(isDeleteConfirmationValid('', true), false);
+  assert.equal(isDeleteConfirmationValid('DEL', true), false);
+  assert.equal(isDeleteConfirmationValid('DELETE', true), true);
+  assert.equal(isDeleteConfirmationValid(' delete ', true), true);
+});
+
+test('normalizeSelectedFiles snapshots selected files independently before input clear and computeUploadProgress calculates percentages', async () => {
+  const {
+    normalizeSelectedFiles,
+    computeUploadProgress,
+    nextDriveSyncStatus,
+  } = await import('./nqasLogic');
+
+  // Simulate live FileList-like object that gets cleared when input.value = ''
+  const liveFileList: { length: number; [index: number]: string } = {
+    0: 'page1.pdf',
+    1: 'photo2.png',
+    2: 'page3.pdf',
+    length: 3,
+  };
+  const snapshot = normalizeSelectedFiles(liveFileList);
+  liveFileList.length = 0; // simulate input reset
+  assert.deepEqual(snapshot, ['page1.pdf', 'photo2.png', 'page3.pdf']);
+  assert.deepEqual(normalizeSelectedFiles(null), []);
+
+  const p0 = computeUploadProgress({
+    pointId: 'ME_A4.1_1',
+    recordNo: 'ME A4.1',
+    rrNo: 'RR-001',
+    totalFiles: 3,
+    completedFiles: 0,
+    currentFileName: 'page1.pdf',
+  });
+  assert.equal(p0.percent, 0);
+
+  const p1 = computeUploadProgress({
+    pointId: 'ME_A4.1_1',
+    recordNo: 'ME A4.1',
+    rrNo: 'RR-001',
+    totalFiles: 3,
+    completedFiles: 1,
+    currentFileName: 'photo2.png',
+  });
+  assert.equal(p1.percent, 33);
+
+  const p2 = computeUploadProgress({
+    pointId: 'ME_A4.1_1',
+    recordNo: 'ME A4.1',
+    rrNo: 'RR-001',
+    totalFiles: 3,
+    completedFiles: 2,
+    currentFileName: 'page3.pdf',
+  });
+  assert.equal(p2.percent, 67);
+
+  const p3 = computeUploadProgress({
+    pointId: 'ME_A4.1_1',
+    recordNo: 'ME A4.1',
+    rrNo: 'RR-001',
+    totalFiles: 3,
+    completedFiles: 3,
+    currentFileName: 'page3.pdf',
+  });
+  assert.equal(p3.percent, 100);
+
+  assert.equal(nextDriveSyncStatus(2, true), 'saving');
+  assert.equal(nextDriveSyncStatus(1, false), 'saving');
+  assert.equal(nextDriveSyncStatus(0, true), 'saved');
+  assert.equal(nextDriveSyncStatus(0, false), 'error');
+});
