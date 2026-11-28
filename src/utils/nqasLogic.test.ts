@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  computeNqasStats,
+  filterNqasPoints,
+  getRecordProgress,
+  isPointCompleted,
+  generateGitHubRepoReadme,
+} from './nqasLogic';
+import { NQAS_RECORDS_2026, ALL_NQAS_POINTS, EvidenceFile } from '../data/nqasData';
+
+test('NQAS 2026 dataset contains all 54 Misal Cover records and 279 reference points for year 2026', () => {
+  assert.equal(NQAS_RECORDS_2026.length, 54);
+  assert.equal(ALL_NQAS_POINTS.length, 279);
+  assert.equal(NQAS_RECORDS_2026[0].recordNo, 'ME A4.1');
+  assert.equal(NQAS_RECORDS_2026[0].year, '2026');
+  assert.equal(NQAS_RECORDS_2026[0].startDate, '01/04/2026');
+  assert.equal(NQAS_RECORDS_2026[53].recordNo, 'ME H3.1');
+});
+
+test('computeNqasStats accurately calculates completed and pending points', () => {
+  const sampleFile: EvidenceFile = {
+    id: 'f1',
+    pointId: 'ME_A4.1_1',
+    name: 'malaria_register_2026.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 10240,
+    dataUrl: 'data:application/pdf;base64,JVBERi0=',
+    uploadedAt: '2026-04-02T10:00:00Z',
+    storageLocation: 'local-indexeddb',
+  };
+
+  const filesByPoint: Record<string, EvidenceFile[]> = {
+    'ME_A4.1_1': [sampleFile],
+    'ME_A4.1_2': [{ ...sampleFile, id: 'f2', pointId: 'ME_A4.1_2' }],
+  };
+
+  assert.equal(isPointCompleted('ME_A4.1_1', filesByPoint), true);
+  assert.equal(isPointCompleted('ME_A4.1_3', filesByPoint), false);
+
+  const stats = computeNqasStats(NQAS_RECORDS_2026, filesByPoint);
+  assert.equal(stats.totalPoints, 279);
+  assert.equal(stats.completedPoints, 2);
+  assert.equal(stats.pendingPoints, 277);
+  assert.equal(stats.totalFilesUploaded, 2);
+});
+
+test('filterNqasPoints filters by areaCode, recordNo, pending/completed status, and search query', () => {
+  const sampleFile: EvidenceFile = {
+    id: 'f1',
+    pointId: 'ME_A4.1_1',
+    name: 'rr001.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 512,
+    dataUrl: 'data:application/pdf;base64,JVBERi0=',
+    uploadedAt: '2026-04-02T10:00:00Z',
+    storageLocation: 'local-indexeddb',
+  };
+  const filesByPoint = { 'ME_A4.1_1': [sampleFile] };
+
+  const completedOnly = filterNqasPoints({
+    status: 'completed',
+    filesByPoint,
+  });
+  assert.equal(completedOnly.length, 1);
+  assert.equal(completedOnly[0].rrNo, 'RR-001');
+
+  const pendingInA41 = filterNqasPoints({
+    recordNo: 'ME A4.1',
+    status: 'pending',
+    filesByPoint,
+  });
+  assert.equal(pendingInA41.length, 5);
+
+  const searchRR252 = filterNqasPoints({
+    searchQuery: 'RR-252',
+    filesByPoint,
+  });
+  assert.equal(searchRR252.length, 1);
+  assert.equal(searchRR252[0].recordNo, 'ME H3.1');
+});
+
+test('getRecordProgress and generateGitHubRepoReadme produce valid output', () => {
+  const recProgress = getRecordProgress(NQAS_RECORDS_2026[0], {});
+  assert.equal(recProgress.total, 6);
+  assert.equal(recProgress.pending, 6);
+  assert.equal(recProgress.completed, 0);
+
+  const stats = computeNqasStats(NQAS_RECORDS_2026, {});
+  const readme = generateGitHubRepoReadme(stats);
+  assert.ok(readme.includes('NQAS 2026'));
+  assert.ok(readme.includes('279'));
+});

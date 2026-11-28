@@ -1,0 +1,6 @@
+{
+  "name": "NQAS 2026 Misal Cover & Evidence Manager - PHC Bhada",
+  "description": "National Quality Assurance Standards (NQAS 2026) Misal Cover and evidence management portal for Primary Health Centre Bhada with per-point PDF/photo upload, combined PDF generator, and pending point tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

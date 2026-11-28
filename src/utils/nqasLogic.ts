@@ -1,0 +1,176 @@
+import {
+  ALL_NQAS_POINTS,
+  AREAS_OF_CONCERN,
+  EvidenceFile,
+  NQAS_RECORDS_2026,
+  NqasMisalRecord,
+  NqasReferencePoint,
+} from '../data/nqasData';
+
+export type PointStatusFilter = 'all' | 'pending' | 'completed';
+
+export interface NqasProgressStats {
+  totalRecords: number;
+  totalPoints: number;
+  completedPoints: number;
+  pendingPoints: number;
+  completionPercentage: number;
+  totalFilesUploaded: number;
+  byArea: {
+    areaCode: string;
+    title: string;
+    marathiTitle: string;
+    total: number;
+    completed: number;
+    pending: number;
+    percentage: number;
+  }[];
+}
+
+export function isPointCompleted(
+  pointId: string,
+  filesByPoint: Record<string, EvidenceFile[]>
+): boolean {
+  const files = filesByPoint[pointId];
+  return Array.isArray(files) && files.length > 0;
+}
+
+export function computeNqasStats(
+  records: NqasMisalRecord[],
+  filesByPoint: Record<string, EvidenceFile[]>
+): NqasProgressStats {
+  const allPoints = records.flatMap((r) => r.points);
+  const totalPoints = allPoints.length;
+  let completedPoints = 0;
+  let totalFilesUploaded = 0;
+
+  for (const pt of allPoints) {
+    const files = filesByPoint[pt.id] || [];
+    if (files.length > 0) {
+      completedPoints += 1;
+      totalFilesUploaded += files.length;
+    }
+  }
+
+  const pendingPoints = totalPoints - completedPoints;
+  const completionPercentage =
+    totalPoints > 0 ? Math.round((completedPoints / totalPoints) * 100) : 0;
+
+  const byArea = AREAS_OF_CONCERN.map((area) => {
+    const areaPoints = allPoints.filter((p) => p.areaCode === area.code);
+    const areaCompleted = areaPoints.filter((p) =>
+      isPointCompleted(p.id, filesByPoint)
+    ).length;
+    const areaTotal = areaPoints.length;
+    const areaPending = areaTotal - areaCompleted;
+    return {
+      areaCode: area.code,
+      title: area.title,
+      marathiTitle: area.marathiTitle,
+      total: areaTotal,
+      completed: areaCompleted,
+      pending: areaPending,
+      percentage: areaTotal > 0 ? Math.round((areaCompleted / areaTotal) * 100) : 0,
+    };
+  });
+
+  return {
+    totalRecords: records.length,
+    totalPoints,
+    completedPoints,
+    pendingPoints,
+    completionPercentage,
+    totalFilesUploaded,
+    byArea,
+  };
+}
+
+export interface FilterPointsParams {
+  points?: NqasReferencePoint[];
+  areaCode?: string; // 'ALL' or 'A'..'H'
+  recordNo?: string; // 'ALL' or e.g. 'ME A4.1'
+  status?: PointStatusFilter;
+  searchQuery?: string;
+  filesByPoint: Record<string, EvidenceFile[]>;
+}
+
+export function filterNqasPoints({
+  points = ALL_NQAS_POINTS,
+  areaCode = 'ALL',
+  recordNo = 'ALL',
+  status = 'all',
+  searchQuery = '',
+  filesByPoint,
+}: FilterPointsParams): NqasReferencePoint[] {
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  return points.filter((pt) => {
+    if (areaCode !== 'ALL' && pt.areaCode !== areaCode) {
+      return false;
+    }
+    if (recordNo !== 'ALL' && pt.recordNo !== recordNo) {
+      return false;
+    }
+    const completed = isPointCompleted(pt.id, filesByPoint);
+    if (status === 'completed' && !completed) {
+      return false;
+    }
+    if (status === 'pending' && completed) {
+      return false;
+    }
+    if (normalizedQuery) {
+      const hay = `${pt.recordNo} ${pt.rrNo} ${pt.description} ${pt.areaOfConcern} ${pt.srNo}`.toLowerCase();
+      if (!hay.includes(normalizedQuery)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function getRecordProgress(
+  record: NqasMisalRecord,
+  filesByPoint: Record<string, EvidenceFile[]>
+): { total: number; completed: number; pending: number; percentage: number } {
+  const total = record.points.length;
+  const completed = record.points.filter((pt) =>
+    isPointCompleted(pt.id, filesByPoint)
+  ).length;
+  const pending = total - completed;
+  const percentage = total > 0 ? Math.round((completed / total) * 100) : 0;
+  return { total, completed, pending, percentage };
+}
+
+export function generateGitHubRepoReadme(
+  stats: NqasProgressStats,
+  facilityName = 'प्राथमिक आरोग्य केंद्र भादा (PHC Bhada)',
+  year = '2026'
+): string {
+  const areaRows = stats.byArea
+    .map(
+      (a) =>
+        `| Area ${a.areaCode} | ${a.title} | ${a.total} | ${a.completed} | **${a.pending}** | ${a.percentage}% |`
+    )
+    .join('\n');
+
+  return `# NQAS ${year} Misal Cover & Evidence Repository — ${facilityName}
+
+National Quality Assurance Standards (NQAS) Digital Misal Cover & Evidence Management Project for **Year ${year}** (01/04/${year} – 31/03/${Number(year) + 1}).
+
+## Summary Metrics (${year})
+- **Total Misal Cover Records**: ${stats.totalRecords} (ME A4.1 to ME H3.1)
+- **Total Checklist Reference Points**: ${stats.totalPoints}
+- **Completed Points (पूर्ण मुद्दे)**: ${stats.completedPoints} (${stats.completionPercentage}%)
+- **Pending Points (राहिलेले मुद्दे)**: ${stats.pendingPoints}
+- **Total Uploaded Evidence Files (PDF/Photo)**: ${stats.totalFilesUploaded}
+
+## Area of Concern Breakdown
+| Code | Area of Concern | Total Points | Completed | Pending (राहिलेले) | Progress |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+${areaRows}
+`;
+}
+
+export function getDefaultRecords2026(): NqasMisalRecord[] {
+  return NQAS_RECORDS_2026;
+}
