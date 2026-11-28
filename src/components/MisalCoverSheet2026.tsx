@@ -7,7 +7,6 @@ import {
   Download,
   Printer,
   Camera,
-  HardDrive,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord, NqasReferencePoint } from '../data/nqasData';
 
@@ -24,7 +23,6 @@ interface MisalCoverSheet2026Props {
   onQuickSampleForPoint: (point: NqasReferencePoint, type: 'pdf' | 'photo') => void;
   onOpenCombinedPdf: (record: NqasMisalRecord, pointId?: string) => void;
   onPreviewSingleFile: (file: EvidenceFile, point: NqasReferencePoint) => void;
-  onSaveFileToDrive?: (file: EvidenceFile, point: NqasReferencePoint) => void;
 }
 
 export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
@@ -35,7 +33,6 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
   onQuickSampleForPoint,
   onOpenCombinedPdf,
   onPreviewSingleFile,
-  onSaveFileToDrive,
 }) => {
   return (
     <div className="bg-white border border-slate-300 rounded-lg p-4 md:p-8 max-w-5xl mx-auto">
@@ -57,7 +54,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
             className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Eye className="w-4 h-4" />
-            <span>Combined PDF &amp; Drive Save</span>
+            <span>Combined PDF (एकत्रित PDF)</span>
           </button>
           <button
             type="button"
@@ -219,7 +216,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                   No क्रमांक
                 </th>
                 <th className="no-print py-2.5 px-3 w-72 text-left">
-                  Evidence Files (PDF / Camera / Drive)
+                  Evidence Files (PDF / Camera)
                 </th>
               </tr>
             </thead>
@@ -327,17 +324,6 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                                   <span className="truncate max-w-[130px]">{file.name}</span>
                                 </button>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  {onSaveFileToDrive && (
-                                    <button
-                                      type="button"
-                                      onClick={() => onSaveFileToDrive(file, pt)}
-                                      className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                                      title="Save directly to Google Drive"
-                                      aria-label={`Save ${file.name} to Google Drive`}
-                                    >
-                                      <HardDrive className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
                                   <a
                                     href={file.dataUrl}
                                     download={file.name}

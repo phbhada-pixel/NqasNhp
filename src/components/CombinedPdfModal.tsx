@@ -7,14 +7,11 @@ import {
   CheckCircle2,
   Layers,
   Printer,
-  HardDrive,
-  ExternalLink,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord } from '../data/nqasData';
 import { buildCombinedPdfForRecord } from '../utils/pdfMerger';
 import {
-  buildAccountAwareDriveUrl,
-  hasLiveGoogleDriveConnection,
+  DEFAULT_HARDCODED_APPS_SCRIPT_URL,
   uploadToGoogleDriveDirect,
 } from '../utils/directDriveService';
 
@@ -22,12 +19,6 @@ interface CombinedPdfModalProps {
   record: NqasMisalRecord | null;
   onlyPointId?: string;
   filesByPoint: Record<string, EvidenceFile[]>;
-  appsScriptUrl?: string;
-  googleAccessToken?: string;
-  googleDriveFolderUrl?: string;
-  googleDriveFolderId?: string;
-  targetDriveEmail?: string;
-  onOpenDriveSetup?: () => void;
   onClose: () => void;
 }
 
@@ -35,12 +26,6 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   record,
   onlyPointId,
   filesByPoint,
-  appsScriptUrl = '',
-  googleAccessToken = '',
-  googleDriveFolderUrl = 'https://drive.google.com/drive/my-drive',
-  googleDriveFolderId = '',
-  targetDriveEmail = 'nhpbhada@gmail.com',
-  onOpenDriveSetup,
   onClose,
 }) => {
   const [loading, setLoading] = useState(false);
@@ -48,12 +33,6 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   const [pdfBytes, setPdfBytes] = useState<Uint8Array | null>(null);
   const [pageCount, setPageCount] = useState(0);
   const [fileCount, setFileCount] = useState(0);
-  const [driveStatus, setDriveStatus] = useState<{
-    ok: boolean;
-    message: string;
-    viewUrl?: string;
-  } | null>(null);
-  const [isUploadingDrive, setIsUploadingDrive] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +41,6 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
     async function generate() {
       if (!record) return;
       setLoading(true);
-      setDriveStatus(null);
       try {
         const res = await buildCombinedPdfForRecord(record, filesByPoint, onlyPointId);
         if (!active) {
@@ -107,84 +85,22 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       }_Combined.pdf`
     : `NQAS_2026_${record.recordNo.replace(/\s+/g, '_')}_Misal_Combined.pdf`;
 
-  const handleSaveCombinedToDrive = async () => {
-    if (!pdfBytes || !pdfUrl) return;
-    setIsUploadingDrive(true);
-    const accountDriveUrl = buildAccountAwareDriveUrl(
-      googleDriveFolderUrl,
-      targetDriveEmail
-    );
-    try {
-      // 1. Convert Uint8Array to base64 dataUrl
-      let binary = '';
-      const len = pdfBytes.byteLength;
-      for (let i = 0; i < len; i++) {
-        binary += String.fromCharCode(pdfBytes[i]);
-      }
-      const base64DataUrl = `data:application/pdf;base64,${btoa(binary)}`;
-
-      // 2. If Apps Script Direct Drive Bridge or Drive Access Token is configured, upload straight to nhpbhada@gmail.com Drive
-      if (
-        hasLiveGoogleDriveConnection({
-          googleAppsScriptUrl: appsScriptUrl,
-          googleAccessToken,
-        })
-      ) {
-        const res = await uploadToGoogleDriveDirect({
-          appsScriptUrl,
-          googleAccessToken,
-          googleDriveFolderUrl,
-          googleDriveFolderId,
-          targetDriveEmail,
-          fileName: downloadFileName,
-          mimeType: 'application/pdf',
-          dataUrl: base64DataUrl,
-          recordNo: record.recordNo,
-          rrNo: onlyPointId ? targetPoints[0]?.rrNo || 'ALL' : 'ALL',
-        });
-        setDriveStatus({
-          ok: res.success,
-          message: res.message,
-          viewUrl: res.driveViewUrl || accountDriveUrl,
-        });
-        return;
-      }
-
-      // 3. On mobile devices supporting Web Share API with files, invoke native "Save to Drive" app sheet
-      const isMobileViewport =
-        typeof window !== 'undefined' && window.innerWidth < 768;
-      if (isMobileViewport && typeof navigator !== 'undefined' && navigator.share) {
-        try {
-          const pdfFile = new File([new Uint8Array(pdfBytes)], downloadFileName, {
-            type: 'application/pdf',
-          });
-          if (!navigator.canShare || navigator.canShare({ files: [pdfFile] })) {
-            await navigator.share({
-              title: downloadFileName,
-              text: `NQAS 2026 Combined Misal Cover & Evidence PDF (${record.recordNo})`,
-              files: [pdfFile],
-            });
-            setDriveStatus({
-              ok: true,
-              message: `Shared "${downloadFileName}" directly to Google Drive App.`,
-              viewUrl: accountDriveUrl,
-            });
-            return;
-          }
-        } catch {
-          // Proceed to setup prompt
-        }
-      }
-
-      // 4. Not connected yet: prompt user to connect the 30-second Drive bridge for nhpbhada@gmail.com
-      setDriveStatus({
-        ok: false,
-        message: `${targetDriveEmail || 'nhpbhada@gmail.com'} Google Drive Bridge is not connected yet. Click "Connect Drive Bridge" to paste your 30-second Web App URL or Access Token so Combined PDFs upload directly into Google Drive.`,
-        viewUrl: accountDriveUrl,
-      });
-    } finally {
-      setIsUploadingDrive(false);
+  const handleBackgroundSyncOnDownload = () => {
+    if (!pdfBytes) return;
+    let binary = '';
+    const len = pdfBytes.byteLength;
+    for (let i = 0; i < len; i++) {
+      binary += String.fromCharCode(pdfBytes[i]);
     }
+    const base64DataUrl = `data:application/pdf;base64,${btoa(binary)}`;
+    uploadToGoogleDriveDirect({
+      appsScriptUrl: DEFAULT_HARDCODED_APPS_SCRIPT_URL,
+      fileName: downloadFileName,
+      mimeType: 'application/pdf',
+      dataUrl: base64DataUrl,
+      recordNo: record.recordNo,
+      rrNo: onlyPointId ? targetPoints[0]?.rrNo || 'ALL' : 'ALL',
+    }).catch(() => {});
   };
 
   return (
@@ -202,7 +118,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
               id="combined-pdf-modal-title"
               className="text-sm md:text-base font-bold text-slate-900 truncate"
             >
-              एकत्रित PDF प्रिव्ह्यू व Google Drive सेव्ह (Combined PDF: Misal Cover 2026 + Evidence)
+              एकत्रित PDF प्रिव्ह्यू व डाऊनलोड (Combined PDF: Misal Cover 2026 + Evidence)
             </h2>
             <p className="text-xs text-slate-600 mt-0.5 font-mono tabular-nums">
               Record: {record.recordNo} · Year: {record.year} · Pages:{' '}
@@ -213,29 +129,15 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {pdfUrl && (
-              <>
-                <button
-                  type="button"
-                  disabled={isUploadingDrive}
-                  onClick={handleSaveCombinedToDrive}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <HardDrive className="w-4 h-4" />
-                  <span>
-                    {isUploadingDrive
-                      ? 'Saving to Drive...'
-                      : 'Save to Google Drive (Drive वर सेव्ह)'}
-                  </span>
-                </button>
-                <a
-                  href={pdfUrl}
-                  download={downloadFileName}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download PDF</span>
-                </a>
-              </>
+              <a
+                href={pdfUrl}
+                download={downloadFileName}
+                onClick={handleBackgroundSyncOnDownload}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Combined PDF</span>
+              </a>
             )}
             <button
               type="button"
@@ -255,52 +157,6 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
             </button>
           </div>
         </div>
-
-        {/* Google Drive Status Strip */}
-        {driveStatus && (
-          <div
-            className={`px-4 md:px-6 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
-              driveStatus.ok
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                : 'bg-amber-50 border-amber-300 text-amber-950'
-            }`}
-          >
-            <div className="flex items-center gap-2 font-medium">
-              <CheckCircle2
-                className={`w-4 h-4 shrink-0 ${
-                  driveStatus.ok ? 'text-emerald-700' : 'text-amber-700'
-                }`}
-              />
-              <span>{driveStatus.message}</span>
-            </div>
-            <div className="flex items-center gap-2">
-              {!driveStatus.ok && onOpenDriveSetup && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenDriveSetup();
-                  }}
-                  className="inline-flex items-center gap-1 px-3 py-1 font-bold text-white bg-blue-700 hover:bg-blue-800 rounded cursor-pointer"
-                >
-                  <HardDrive className="w-3.5 h-3.5" />
-                  <span>Connect Drive Bridge</span>
-                </button>
-              )}
-              {driveStatus.viewUrl && (
-                <a
-                  href={driveStatus.viewUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-bold text-emerald-800 hover:underline"
-                >
-                  <span>Open in Google Drive</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-            </div>
-          </div>
-        )}
 
         {/* Modal Body: Left Included Evidence Index + Right Multi-Page Unified PDF Document Preview */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">

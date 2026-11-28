@@ -159,4 +159,40 @@ test('uploadToGoogleDriveDirect does not fake upload when Drive Bridge is not co
   assert.ok(code.includes('testAndCreateRootFolder'));
 });
 
+test('buildChartDataFromStats transforms NQAS stats into Recharts pieData and areaBarData for Areas A-H', async () => {
+  const { buildChartDataFromStats } = await import('./nqasLogic');
+  const sampleFile: EvidenceFile = {
+    id: 'f1',
+    pointId: 'ME_A4.1_1',
+    name: 'malaria_register_2026.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 10240,
+    dataUrl: 'data:application/pdf;base64,JVBERi0=',
+    uploadedAt: '2026-04-02T10:00:00Z',
+    storageLocation: 'local-indexeddb',
+  };
 
+  const stats = computeNqasStats(NQAS_RECORDS_2026, { 'ME_A4.1_1': [sampleFile] });
+  const chartData = buildChartDataFromStats(stats);
+
+  assert.equal(chartData.pieData.length, 2);
+  assert.equal(chartData.pieData[0].statusKey, 'completed');
+  assert.equal(chartData.pieData[0].value, 1);
+  assert.equal(chartData.pieData[1].statusKey, 'pending');
+  assert.equal(chartData.pieData[1].value, 278);
+
+  assert.equal(chartData.areaBarData.length, 8);
+  assert.equal(chartData.areaBarData[0].name, 'Area A');
+  assert.equal(chartData.areaBarData[0].Completed, 1);
+  assert.equal(chartData.areaBarData[0].Pending, 52);
+  assert.equal(chartData.areaBarData[7].name, 'Area H');
+});
+
+test('DEFAULT_HARDCODED_APPS_SCRIPT_URL and HARDCODED_APPS_SCRIPT_URL are hardcoded to the configured Web App URL', async () => {
+  const { DEFAULT_HARDCODED_APPS_SCRIPT_URL } = await import('./directDriveService');
+  const { HARDCODED_APPS_SCRIPT_URL } = await import('./storageService');
+  const expectedUrl =
+    'https://script.google.com/macros/s/AKfycbw71twBlKLyHtp9nXvd8zGCgLhd3eKO5f3EUKqs6fsBPhWHe9E4FlyaPzNwA2Jrb9nDow/exec';
+  assert.equal(DEFAULT_HARDCODED_APPS_SCRIPT_URL, expectedUrl);
+  assert.equal(HARDCODED_APPS_SCRIPT_URL, expectedUrl);
+});

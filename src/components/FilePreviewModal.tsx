@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Download, Trash2, Layers, HardDrive, ExternalLink } from 'lucide-react';
+import { X, Download, Trash2, Layers } from 'lucide-react';
 import { EvidenceFile, NqasReferencePoint } from '../data/nqasData';
 
 interface FilePreviewModalProps {
@@ -8,7 +8,6 @@ interface FilePreviewModalProps {
   onClose: () => void;
   onDeleteFile: (fileId: string, pointId: string) => void;
   onOpenCombinedForPoint: (point: NqasReferencePoint) => void;
-  onSaveFileToDrive?: (file: EvidenceFile, point: NqasReferencePoint) => void;
 }
 
 export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
@@ -17,7 +16,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   onClose,
   onDeleteFile,
   onOpenCombinedForPoint,
-  onSaveFileToDrive,
 }) => {
   const [confirmDelete, setConfirmDelete] = React.useState(false);
 
@@ -48,27 +46,6 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onSaveFileToDrive && (
-              <button
-                type="button"
-                onClick={() => onSaveFileToDrive(file, point)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors cursor-pointer"
-              >
-                <HardDrive className="w-3.5 h-3.5" />
-                <span>Save to Drive (Drive वर सेव्ह)</span>
-              </button>
-            )}
-            {file.remoteUrl && (
-              <a
-                href={file.remoteUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open in Drive</span>
-              </a>
-            )}
             <button
               type="button"
               onClick={() => {

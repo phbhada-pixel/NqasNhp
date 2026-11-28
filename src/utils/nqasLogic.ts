@@ -174,3 +174,67 @@ ${areaRows}
 export function getDefaultRecords2026(): NqasMisalRecord[] {
   return NQAS_RECORDS_2026;
 }
+
+export interface NqasPieSlice {
+  name: string;
+  marathiLabel: string;
+  statusKey: 'completed' | 'pending';
+  value: number;
+  percentage: number;
+  fill: string;
+}
+
+export interface NqasAreaBarDatum {
+  areaCode: string;
+  name: string;
+  title: string;
+  marathiTitle: string;
+  Completed: number;
+  Pending: number;
+  total: number;
+  percentage: number;
+}
+
+export interface NqasChartData {
+  pieData: NqasPieSlice[];
+  areaBarData: NqasAreaBarDatum[];
+}
+
+export function buildChartDataFromStats(stats: NqasProgressStats): NqasChartData {
+  const completedPct = stats.completionPercentage;
+  const pendingPct =
+    stats.totalPoints > 0 ? Math.max(0, 100 - completedPct) : 0;
+
+  const pieData: NqasPieSlice[] = [
+    {
+      name: 'Completed (पूर्ण)',
+      marathiLabel: 'पूर्ण मुद्दे',
+      statusKey: 'completed',
+      value: stats.completedPoints,
+      percentage: completedPct,
+      fill: '#047857', // emerald-700
+    },
+    {
+      name: 'Pending (राहिलेले)',
+      marathiLabel: 'राहिलेले मुद्दे',
+      statusKey: 'pending',
+      value: stats.pendingPoints,
+      percentage: pendingPct,
+      fill: '#d97706', // amber-600
+    },
+  ];
+
+  const areaBarData: NqasAreaBarDatum[] = stats.byArea.map((a) => ({
+    areaCode: a.areaCode,
+    name: `Area ${a.areaCode}`,
+    title: a.title,
+    marathiTitle: a.marathiTitle,
+    Completed: a.completed,
+    Pending: a.pending,
+    total: a.total,
+    percentage: a.percentage,
+  }));
+
+  return { pieData, areaBarData };
+}
+

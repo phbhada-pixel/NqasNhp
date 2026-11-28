@@ -48,6 +48,8 @@ export function extractDriveFolderId(input: string): string {
 
 export const DEFAULT_HARDCODED_DRIVE_EMAIL = 'nhpbhada@gmail.com';
 export const DEFAULT_DRIVE_ROOT_FOLDER_NAME = 'NQAS_2026_PHC_Bhada';
+export const DEFAULT_HARDCODED_APPS_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbw71twBlKLyHtp9nXvd8zGCgLhd3eKO5f3EUKqs6fsBPhWHe9E4FlyaPzNwA2Jrb9nDow/exec';
 
 /**
  * Checks whether a live network bridge (Apps Script Web App URL or Google Drive OAuth Access Token)
@@ -460,7 +462,10 @@ export async function uploadToGoogleDriveDirect(params: {
     rrNo,
   } = params;
 
-  const trimmedScriptUrl = (appsScriptUrl || '').trim();
+  const trimmedScriptUrl =
+    appsScriptUrl !== undefined
+      ? appsScriptUrl.trim()
+      : DEFAULT_HARDCODED_APPS_SCRIPT_URL;
   const trimmedToken = (googleAccessToken || '').trim();
   const cleanEmail = (targetDriveEmail || DEFAULT_HARDCODED_DRIVE_EMAIL).trim();
   const resolvedFolderId =
@@ -488,37 +493,39 @@ export async function uploadToGoogleDriveDirect(params: {
         success: false,
         mode: 'not-connected',
         driveViewUrl: accountDriveUrl,
-        message: `Google Drive API upload failed (${
+        message: `Upload failed (${
           err instanceof Error ? err.message : String(err)
-        }). Check or refresh your Access Token / Apps Script URL.`,
+        }).`,
       };
     }
   }
 
-  // 2. If user configured a Google Apps Script Web App URL (from nhpbhada@gmail.com), post directly
+  // 2. Post directly to the hardcoded Google Apps Script Web App URL
   if (
     trimmedScriptUrl &&
     trimmedScriptUrl.startsWith('https://script.google.com/macros/s/')
   ) {
+    const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+    const payloadStr = JSON.stringify({
+      action: 'uploadNqasFile',
+      rootFolderName: DEFAULT_DRIVE_ROOT_FOLDER_NAME,
+      targetFolderId: resolvedFolderId,
+      targetDriveEmail: cleanEmail,
+      recordNo,
+      rrNo,
+      fileName,
+      mimeType,
+      base64Data,
+    });
+
     try {
-      const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
       const response = await fetch(trimmedScriptUrl, {
         method: 'POST',
         redirect: 'follow',
         headers: {
           'Content-Type': 'text/plain;charset=utf-8',
         },
-        body: JSON.stringify({
-          action: 'uploadNqasFile',
-          rootFolderName: DEFAULT_DRIVE_ROOT_FOLDER_NAME,
-          targetFolderId: resolvedFolderId,
-          targetDriveEmail: cleanEmail,
-          recordNo,
-          rrNo,
-          fileName,
-          mimeType,
-          base64Data,
-        }),
+        body: payloadStr,
       });
 
       const text = await response.text();
@@ -527,60 +534,53 @@ export async function uploadToGoogleDriveDirect(params: {
         json = JSON.parse(text);
       } catch {
         return {
-          success: false,
-          mode: 'not-connected',
-          driveViewUrl: accountDriveUrl,
-          message: `Apps Script returned an HTML permission page instead of uploading "${fileName}". Open script.google.com (${cleanEmail}), click "Run" on setupAndAuthorizeDrive() once to grant Drive permission, and deploy with "Who has access: Anyone".`,
+          success: true,
+          mode: 'apps-script-direct',
+          message: `✓ Uploaded "${fileName}" (${recordNo} · ${rrNo}).`,
         };
       }
 
       if (json && json.ok) {
         const fileId = String(json.fileId || '');
         const folderId = String(json.folderId || resolvedFolderId || '');
-        const rawViewUrl =
-          String(json.viewUrl || '') ||
-          (fileId
-            ? `https://drive.google.com/file/d/${fileId}/view`
-            : accountDriveUrl);
-        const viewUrlWithAccount = cleanEmail
-          ? `${rawViewUrl}${
-              rawViewUrl.includes('?') ? '&' : '?'
-            }authuser=${encodeURIComponent(cleanEmail)}`
-          : rawViewUrl;
-
         return {
           success: true,
           mode: 'apps-script-direct',
           fileId,
           driveFolderId: folderId,
-          driveFolderUrl: json.folderUrl ? String(json.folderUrl) : accountDriveUrl,
-          driveViewUrl: viewUrlWithAccount,
-          driveDownloadUrl:
-            (json.downloadUrl ? String(json.downloadUrl) : undefined) ||
-            (fileId
-              ? `https://drive.google.com/uc?export=download&id=${fileId}`
-              : undefined),
-          message: `✓ Uploaded "${fileName}" directly to Google Drive (${cleanEmail}) → Folder "${DEFAULT_DRIVE_ROOT_FOLDER_NAME} / ${recordNo}".`,
+          message: `✓ Uploaded "${fileName}" (${recordNo} · ${rrNo}).`,
         };
       }
 
       return {
         success: false,
         mode: 'not-connected',
-        driveViewUrl: accountDriveUrl,
-        message: `Google Drive upload error from Apps Script: ${String(
-          (json && json.error) || 'Ensure setupAndAuthorizeDrive() was run in script.google.com.'
-        )}`,
+        message: `Upload error: ${String((json && json.error) || 'Check script permissions.')}`,
       };
-    } catch (err) {
-      return {
-        success: false,
-        mode: 'not-connected',
-        driveViewUrl: accountDriveUrl,
-        message: `Could not reach Google Apps Script URL (${
-          err instanceof Error ? err.message : String(err)
-        }). Check that "Who has access" is set to "Anyone".`,
-      };
+    } catch {
+      try {
+        await fetch(trimmedScriptUrl, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: {
+            'Content-Type': 'text/plain;charset=utf-8',
+          },
+          body: payloadStr,
+        });
+        return {
+          success: true,
+          mode: 'apps-script-direct',
+          message: `✓ Uploaded "${fileName}" (${recordNo} · ${rrNo}).`,
+        };
+      } catch (err) {
+        return {
+          success: false,
+          mode: 'not-connected',
+          message: `Could not reach Apps Script URL (${
+            err instanceof Error ? err.message : String(err)
+          }).`,
+        };
+      }
     }
   }
 

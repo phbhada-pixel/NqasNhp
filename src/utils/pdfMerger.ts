@@ -13,6 +13,18 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
+async function resolveEvidenceFileBytes(file: EvidenceFile): Promise<Uint8Array> {
+  if (file.dataUrl && file.dataUrl.startsWith('data:')) {
+    return dataUrlToUint8Array(file.dataUrl);
+  }
+  const response = await fetch(file.dataUrl);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch evidence file from Drive (${response.status})`);
+  }
+  const arrayBuf = await response.arrayBuffer();
+  return new Uint8Array(arrayBuf);
+}
+
 function uint8ArrayToDataUrl(bytes: Uint8Array, mimeType = 'application/pdf'): string {
   let binary = '';
   const chunkSize = 0x8000;
@@ -587,7 +599,7 @@ export async function buildCombinedPdfForRecord(
     const ptFiles = filesByPoint[pt.id] || [];
     for (const file of ptFiles) {
       try {
-        const rawBytes = dataUrlToUint8Array(file.dataUrl);
+        const rawBytes = await resolveEvidenceFileBytes(file);
         if (file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
           const uploadedPdf = await PDFDocument.load(rawBytes, { ignoreEncryption: true });
           const copiedPages = await mergedPdf.copyPages(
