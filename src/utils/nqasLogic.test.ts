@@ -196,3 +196,47 @@ test('DEFAULT_HARDCODED_APPS_SCRIPT_URL and HARDCODED_APPS_SCRIPT_URL are hardco
   assert.equal(DEFAULT_HARDCODED_APPS_SCRIPT_URL, expectedUrl);
   assert.equal(HARDCODED_APPS_SCRIPT_URL, expectedUrl);
 });
+
+test('All 54 ME records and 279 points have explicit Marathi Checkpoints, Assessment Methods, and Means of Verification from PHC Toolkit NHP PDF', async () => {
+  const { POINT_TOOLKIT_META, RECORD_TOOLKIT_META } = await import(
+    '../data/nqasToolkitMarathiData'
+  );
+
+  assert.equal(Object.keys(RECORD_TOOLKIT_META).length, 54);
+  assert.equal(Object.keys(POINT_TOOLKIT_META).length, 279);
+
+  for (const rec of NQAS_RECORDS_2026) {
+    assert.ok(
+      RECORD_TOOLKIT_META[rec.recordNo],
+      `Missing RECORD_TOOLKIT_META for ${rec.recordNo}`
+    );
+    assert.ok(rec.measurableElement.length > 5);
+    assert.ok(rec.marathiMeasurableElement.length > 5);
+  }
+
+  for (const pt of ALL_NQAS_POINTS) {
+    assert.ok(
+      POINT_TOOLKIT_META[pt.id],
+      `Missing POINT_TOOLKIT_META for point ${pt.id} (${pt.recordNo} - ${pt.rrNo})`
+    );
+    assert.ok(pt.marathiCheckpoint.length > 5);
+    assert.ok(pt.assessmentMethod.length >= 2);
+    assert.ok(pt.marathiAssessmentMethod.length > 5);
+    assert.ok(pt.meansOfVerification.length >= 2);
+    assert.ok(pt.marathiMeansOfVerification.length > 5);
+  }
+
+  // Verify Marathi keyword search works in filterNqasPoints
+  const malariaMarathiPoints = filterNqasPoints({
+    searchQuery: 'मच्छरदाणी',
+    filesByPoint: {},
+  });
+  assert.ok(malariaMarathiPoints.length >= 2);
+
+  const sputumMarathiPoints = filterNqasPoints({
+    searchQuery: 'बेडका',
+    filesByPoint: {},
+  });
+  assert.ok(sputumMarathiPoints.length >= 5);
+});
+

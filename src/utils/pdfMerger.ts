@@ -130,43 +130,46 @@ export async function createSampleEvidencePdf(
     yCursor -= 16;
   }
 
-  yCursor -= 20;
+  yCursor -= 16;
   page.drawRectangle({
     x: 45,
-    y: yCursor - 140,
+    y: yCursor - 175,
     width: width - 90,
-    height: 135,
+    height: 170,
     borderColor: rgb(0.75, 0.8, 0.88),
     borderWidth: 1,
     color: rgb(0.99, 0.99, 1),
   });
 
-  page.drawText(`VERIFIED COMPLIANCE SUMMARY - FINANCIAL YEAR ${year}-${Number(year) + 1}`, {
+  page.drawText(`MEANS OF VERIFICATION & COMPLIANCE SUMMARY (${year}-${Number(year) + 1})`, {
     x: 60,
-    y: yCursor - 30,
+    y: yCursor - 26,
     size: 10.5,
     font: boldFont,
     color: rgb(0.06, 0.45, 0.25),
   });
 
+  const movText = toSafePdfText(point.meansOfVerification || point.description);
+  const movLines = wrapText(`Means of Verification: ${movText}`, 72).slice(0, 2);
+
   const complianceLines = [
     `1. Facility: Primary Health Centre Bhada (National Health Programme Branch)`,
     `2. Standard Reference Code: ${toSafePdfText(point.recordNo)} / ${toSafePdfText(point.rrNo)}`,
-    `3. Compliance Status: Verified & Documented for NQAS Assessment ${year}`,
-    `4. Audit Period: 01/04/${year} to 31/03/${Number(year) + 1}`,
-    `5. Register / SOP / Format verified by Medical Officer In-Charge, PHC Bhada.`,
+    `3. Assessment Method: ${toSafePdfText(point.assessmentMethod || 'RR/SI')}`,
+    ...movLines.map((l, idx) => (idx === 0 ? `4. ${l}` : `   ${l}`)),
+    `5. Audit Period: 01/04/${year} to 31/03/${Number(year) + 1} (Verified by MO I/C, PHC Bhada)`,
   ];
 
-  let cy = yCursor - 52;
+  let cy = yCursor - 46;
   for (const line of complianceLines) {
     page.drawText(line, {
       x: 60,
       y: cy,
-      size: 9.5,
+      size: 9.2,
       font,
       color: rgb(0.2, 0.25, 0.3),
     });
-    cy -= 17;
+    cy -= 16;
   }
 
   const pdfBytes = await pdfDoc.save();

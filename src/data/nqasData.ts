@@ -1,10 +1,16 @@
+import {
+  POINT_TOOLKIT_META,
+  RECORD_TOOLKIT_META,
+  formatMarathiAssessmentMethod,
+} from './nqasToolkitMarathiData';
+
 export interface EvidenceFile {
   id: string;
   pointId: string;
   name: string;
   mimeType: 'application/pdf' | 'image/jpeg' | 'image/png';
   sizeBytes: number;
-  dataUrl: string; // Base64 Data URL for persistence in IndexedDB & PDF merging
+  dataUrl: string; // Base64 Data URL for PDF merging & direct Drive sync
   uploadedAt: string;
   storageLocation: 'local-indexeddb' | 'github-repo' | 'cloud-drive';
   remoteUrl?: string;
@@ -15,8 +21,15 @@ export interface NqasReferencePoint {
   recordNo: string; // e.g. "ME A4.1"
   areaCode: string; // e.g. "A"
   areaOfConcern: string; // e.g. "Area of Concern - A Service Provision"
+  measurableElement: string;
+  marathiMeasurableElement: string;
   srNo: number;
   description: string;
+  marathiCheckpoint: string;
+  assessmentMethod: string;
+  marathiAssessmentMethod: string;
+  meansOfVerification: string;
+  marathiMeansOfVerification: string;
   rrNo: string; // e.g. "RR-001" or "—" if blank in original PDF
   pageNo: number; // Original PDF page number (1 to 60)
 }
@@ -25,6 +38,8 @@ export interface NqasMisalRecord {
   recordNo: string; // e.g. "ME A4.1"
   areaCode: string; // A, B, C, D, E, F, G, H
   subject: string; // e.g. "Area of Concern - A Service Provision"
+  measurableElement: string;
+  marathiMeasurableElement: string;
   officeName: string; // "प्राथमिक आरोग्य केंद्र भादा"
   branchName: string; // "राष्ट्रीय आरोग्य कार्यक्रम"
   year: string; // "2026"
@@ -771,21 +786,45 @@ const RAW_RECORDS: RawRecordSeed[] = [
 
 export const NQAS_RECORDS_2026: NqasMisalRecord[] = RAW_RECORDS.map((rec, idx) => {
   const sanitizedRec = rec.recordNo.replace(/\s+/g, '_');
-  const points: NqasReferencePoint[] = rec.items.map(([srNo, description, rrNo, pageNo]) => ({
-    id: `${sanitizedRec}_${srNo}`,
-    recordNo: rec.recordNo,
-    areaCode: rec.areaCode,
-    areaOfConcern: rec.subject,
-    srNo,
-    description,
-    rrNo,
-    pageNo,
-  }));
+  const recMeta = RECORD_TOOLKIT_META[rec.recordNo] || {
+    measurableElement: rec.subject,
+    marathiMeasurableElement: rec.subject,
+  };
+
+  const points: NqasReferencePoint[] = rec.items.map(([srNo, description, rrNo, pageNo]) => {
+    const id = `${sanitizedRec}_${srNo}`;
+    const ptMeta = POINT_TOOLKIT_META[id] || {
+      marathiCheckpoint: description,
+      assessmentMethod: 'RR/SI',
+      meansOfVerification: description,
+      marathiMeansOfVerification: `${description} — संबंधित रजिस्टर व रेकॉर्ड तपासणी`,
+    };
+
+    return {
+      id,
+      recordNo: rec.recordNo,
+      areaCode: rec.areaCode,
+      areaOfConcern: rec.subject,
+      measurableElement: recMeta.measurableElement,
+      marathiMeasurableElement: recMeta.marathiMeasurableElement,
+      srNo,
+      description,
+      marathiCheckpoint: ptMeta.marathiCheckpoint,
+      assessmentMethod: ptMeta.assessmentMethod,
+      marathiAssessmentMethod: formatMarathiAssessmentMethod(ptMeta.assessmentMethod),
+      meansOfVerification: ptMeta.meansOfVerification,
+      marathiMeansOfVerification: ptMeta.marathiMeansOfVerification,
+      rrNo,
+      pageNo,
+    };
+  });
 
   return {
     recordNo: rec.recordNo,
     areaCode: rec.areaCode,
     subject: rec.subject,
+    measurableElement: recMeta.measurableElement,
+    marathiMeasurableElement: recMeta.marathiMeasurableElement,
     officeName: 'प्राथमिक आरोग्य केंद्र भादा',
     branchName: 'राष्ट्रीय आरोग्य कार्यक्रम',
     year: '2026',

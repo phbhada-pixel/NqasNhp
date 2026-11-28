@@ -41,7 +41,10 @@ export interface CloudSyncConfig {
 
 function isStaticGitHubPagesHost(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.location.hostname.endsWith('github.io');
+  return (
+    window.location.hostname.endsWith('github.io') ||
+    Boolean((window as unknown as { __NQAS_RAW_BRANCH_MODE__?: boolean }).__NQAS_RAW_BRANCH_MODE__)
+  );
 }
 
 /**

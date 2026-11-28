@@ -183,8 +183,16 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 className="font-mono font-bold text-xs md:text-sm text-blue-950 text-center bg-transparent border-b border-dashed border-slate-300 focus:border-blue-700 focus:outline-none w-full max-w-[110px] tabular-nums"
               />
             </div>
-            <div className="col-span-6 py-3 px-2 md:px-4 border-r-2 border-slate-800 text-left font-bold text-sm md:text-base text-slate-950">
-              {record.subject}
+            <div className="col-span-6 py-3 px-2 md:px-4 border-r-2 border-slate-800 text-left">
+              <div className="font-bold text-sm md:text-base text-slate-950">
+                {record.subject}
+              </div>
+              <div className="text-xs font-semibold text-blue-900 mt-1">
+                मोजता येणारा घटक ({record.recordNo}): {record.marathiMeasurableElement}
+              </div>
+              <div className="text-[11px] text-slate-600 mt-0.5">
+                {record.measurableElement}
+              </div>
             </div>
             <div className="col-span-3 py-3 px-1 md:px-2">
               <input
@@ -229,9 +237,30 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                     <td className="border-r-2 border-slate-800 py-3 px-2 text-center font-mono font-bold text-sm text-slate-950 tabular-nums align-top">
                       {pt.srNo}
                     </td>
-                    <td className="border-r-2 border-slate-800 py-3 px-3 md:px-4 text-sm font-semibold text-slate-900 align-top">
-                      <div>{pt.description}</div>
-                      <div className="no-print mt-1.5 flex items-center gap-2 text-xs">
+                    <td className="border-r-2 border-slate-800 py-3 px-3 md:px-4 text-sm font-semibold text-slate-900 align-top space-y-1.5">
+                      <div className="text-slate-950 font-bold">{pt.description}</div>
+                      <div className="text-xs font-bold text-blue-900">
+                        मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
+                      </div>
+                      <div className="bg-blue-50/70 border border-blue-200 rounded p-2 text-xs space-y-1">
+                        <div className="font-bold text-slate-900">
+                          काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification):
+                        </div>
+                        <div className="text-slate-800 font-medium leading-relaxed">
+                          {pt.marathiMeansOfVerification}
+                        </div>
+                        {pt.meansOfVerification && (
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-semibold">Toolkit MOV:</span>{' '}
+                            {pt.meansOfVerification}
+                          </div>
+                        )}
+                        <div className="text-[11px] font-mono font-semibold text-blue-800 pt-0.5">
+                          तपासणी पद्धत (Assessment Method): {pt.assessmentMethod} —{' '}
+                          {pt.marathiAssessmentMethod}
+                        </div>
+                      </div>
+                      <div className="no-print mt-1 flex items-center gap-2 text-xs">
                         {completed ? (
                           <span className="font-semibold text-emerald-700">
                             ✓ पूर्ण (Completed · {ptFiles.length}{' '}
@@ -245,7 +274,10 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                       </div>
                     </td>
                     <td className="border-r-2 border-slate-800 py-3 px-2 md:px-3 text-center font-mono font-bold text-sm md:text-base text-slate-950 tabular-nums align-top">
-                      {pt.rrNo}
+                      <div>{pt.rrNo}</div>
+                      <div className="mt-1 inline-block px-1.5 py-0.5 text-[11px] font-mono font-bold bg-slate-100 border border-slate-300 rounded text-slate-800">
+                        {pt.assessmentMethod}
+                      </div>
                     </td>
                     <td className="no-print py-3 px-3 align-top">
                       <div className="space-y-2">

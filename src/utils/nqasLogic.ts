@@ -119,7 +119,7 @@ export function filterNqasPoints({
       return false;
     }
     if (normalizedQuery) {
-      const hay = `${pt.recordNo} ${pt.rrNo} ${pt.description} ${pt.areaOfConcern} ${pt.srNo}`.toLowerCase();
+      const hay = `${pt.recordNo} ${pt.rrNo} ${pt.description} ${pt.marathiCheckpoint} ${pt.meansOfVerification} ${pt.marathiMeansOfVerification} ${pt.assessmentMethod} ${pt.marathiAssessmentMethod} ${pt.measurableElement} ${pt.marathiMeasurableElement} ${pt.areaOfConcern} ${pt.srNo}`.toLowerCase();
       if (!hay.includes(normalizedQuery)) {
         return false;
       }

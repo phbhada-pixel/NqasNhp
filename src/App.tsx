@@ -509,10 +509,11 @@ export default function App() {
                     <div className="font-mono font-bold tabular-nums">{rec.recordNo}</div>
                     <div
                       className={`text-[11px] truncate ${
-                        isSelected ? 'text-blue-100' : 'text-slate-500'
+                        isSelected ? 'text-blue-100' : 'text-slate-600'
                       }`}
+                      title={rec.marathiMeasurableElement}
                     >
-                      Page {rec.pageNumbers.join(', ')} · {rec.subject}
+                      {rec.marathiMeasurableElement}
                     </div>
                   </div>
                   <span
@@ -800,7 +801,7 @@ export default function App() {
                     aria-label="Search NQAS reference points by RR number, ME record, or keyword"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="मुद्दा शोधा (e.g. RR-001, ME A4.1, Malaria, TB, Leprosy, HIV)..."
+                    placeholder="मुद्दा किंवा पुरावा शोधा (उदा. RR-001, ME A4.1, हिवताप, क्षयरोग, कुष्ठरोग, लसीकरण, बेडका, Malaria, TB)..."
                     className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-md focus:outline-none focus:bg-white focus:border-blue-700"
                   />
                 </div>
@@ -988,13 +989,36 @@ export default function App() {
                             )}
                           </div>
 
-                          {/* Point Description */}
-                          <div>
-                            <div className="text-sm font-semibold text-slate-900 leading-snug">
+                          {/* Point Description + Marathi Checkpoint & Means of Verification */}
+                          <div className="space-y-2">
+                            <div className="text-sm font-bold text-slate-900 leading-snug">
                               {pt.description}
                             </div>
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-1">
-                              <span>{pt.areaOfConcern}</span>
+                            <div className="text-xs font-bold text-blue-900 leading-snug">
+                              मराठी तपासणी मुद्दा: {pt.marathiCheckpoint}
+                            </div>
+                            <div className="bg-blue-50/80 border border-blue-200 rounded-md p-2.5 space-y-1 text-xs">
+                              <div className="font-bold text-slate-900 flex flex-wrap items-center justify-between gap-1">
+                                <span>काय माहिती / पुरावा घ्यायचा (Means of Verification):</span>
+                                <span className="font-mono text-[11px] px-1.5 py-0.5 bg-white border border-blue-300 rounded text-blue-900">
+                                  {pt.assessmentMethod}
+                                </span>
+                              </div>
+                              <div className="text-slate-800 font-medium leading-relaxed">
+                                {pt.marathiMeansOfVerification}
+                              </div>
+                              {pt.meansOfVerification && (
+                                <div className="text-[11px] text-slate-600">
+                                  <span className="font-semibold">Toolkit MOV:</span>{' '}
+                                  {pt.meansOfVerification}
+                                </div>
+                              )}
+                              <div className="text-[11px] text-blue-800 font-medium">
+                                तपासणी पद्धत: {pt.marathiAssessmentMethod}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                              <span>{pt.marathiMeasurableElement}</span>
                               <span>·</span>
                               <span className="font-mono">01/04/2026</span>
                               <span>·</span>
@@ -1216,18 +1240,44 @@ export default function App() {
                                   </div>
                                 </td>
 
-                                {/* RR Code */}
+                                {/* RR Code & Assessment Method */}
                                 <td className="py-3.5 px-3 font-mono font-bold text-slate-900 tabular-nums">
-                                  {pt.rrNo}
+                                  <div>{pt.rrNo}</div>
+                                  <div
+                                    className="mt-1 inline-block px-1.5 py-0.5 text-[11px] font-mono font-bold bg-blue-50 text-blue-900 border border-blue-200 rounded"
+                                    title={pt.marathiAssessmentMethod}
+                                  >
+                                    {pt.assessmentMethod}
+                                  </div>
                                 </td>
 
-                                {/* Point Description & Unboxed Metadata */}
-                                <td className="py-3.5 px-4">
-                                  <div className="font-semibold text-slate-900 text-sm leading-snug">
+                                {/* Point Description, Marathi Checkpoint & Means of Verification */}
+                                <td className="py-3.5 px-4 space-y-1.5">
+                                  <div className="font-bold text-slate-900 text-sm leading-snug">
                                     {pt.description}
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
-                                    <span>{pt.areaOfConcern}</span>
+                                  <div className="font-bold text-blue-900 text-xs leading-snug">
+                                    मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
+                                  </div>
+                                  <div className="bg-blue-50/70 border border-blue-200 rounded-md p-2.5 space-y-1 text-xs">
+                                    <div className="font-bold text-slate-900">
+                                      काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification — पडताळणीचे साधन):
+                                    </div>
+                                    <div className="text-slate-800 font-medium leading-relaxed">
+                                      {pt.marathiMeansOfVerification}
+                                    </div>
+                                    {pt.meansOfVerification && (
+                                      <div className="text-[11px] text-slate-600">
+                                        <span className="font-semibold">Toolkit MOV:</span>{' '}
+                                        {pt.meansOfVerification}
+                                      </div>
+                                    )}
+                                    <div className="text-[11px] font-semibold text-blue-800">
+                                      तपासणी पद्धत: {pt.marathiAssessmentMethod}
+                                    </div>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 pt-0.5">
+                                    <span>{pt.marathiMeasurableElement}</span>
                                     <span aria-hidden="true">·</span>
                                     <span className="font-mono tabular-nums">01/04/2026</span>
                                     <span aria-hidden="true" className="no-print">
@@ -1481,34 +1531,77 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 4: ORIGINAL ATTACHED 60-PAGE PDF REFERENCE */}
+          {/* TAB 4: ORIGINAL ATTACHED PDF REFERENCES (MISAL COVER + PHC TOOLKIT NHP) */}
           {activeTab === 'original-pdf' && (
-            <div className="bg-white border border-slate-200 rounded-lg p-4 md:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-blue-700" />
-                    <span>Original Attached Misal Cover PDF (मूळ ६० पानी मिसल कव्हर फाईल)</span>
-                  </h2>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    All 54 records (ME A4.1 to ME H3.1) and 279 points from this attached PDF have been digitized for Year 2026
-                  </p>
+            <div className="space-y-6">
+              <div className="bg-white border border-slate-200 rounded-lg p-4 md:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-blue-700" />
+                      <span>
+                        NQAS PHC Toolkit — Checklist for National Health Program (चेक पॉईंट व Means of Verification PDF)
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      All 54 ME codes (ME A4.1 to ME H3.1) and 279 checkpoints with Assessment Method &amp; Means of Verification from this PDF are translated into Marathi in the Checklist &amp; Misal Cover
+                    </p>
+                  </div>
+                  <a
+                    href="./assets/aistudio/PHC_Toolkit_19March20_-_NHP_513bf73f.pdf"
+                    download="PHC_Toolkit_19March20_NHP.pdf"
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download PHC Toolkit PDF</span>
+                  </a>
                 </div>
-                <a
-                  href="./assets/aistudio/Misal_Cover_a3865822.pdf"
-                  download="Misal_Cover_PHC_Bhada_Reference.pdf"
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Download Original PDF</span>
-                </a>
+                <div className="h-[65vh] w-full bg-slate-100 border border-slate-300 rounded overflow-hidden">
+                  <iframe
+                    src="./assets/aistudio/PHC_Toolkit_19March20_-_NHP_513bf73f.pdf"
+                    title="NQAS PHC Toolkit National Health Program PDF"
+                    className="w-full h-full border-0"
+                  />
+                </div>
               </div>
-              <div className="h-[72vh] w-full bg-slate-100 border border-slate-300 rounded overflow-hidden">
-                <iframe
-                  src="./assets/aistudio/Misal_Cover_a3865822.pdf"
-                  title="Original Attached Misal Cover 60-Page PDF"
-                  className="w-full h-full border-0"
-                />
+
+              <div className="bg-white border border-slate-200 rounded-lg p-4 md:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-blue-700" />
+                      <span>Original Attached Misal Cover PDF (मूळ ६० पानी मिसल कव्हर फाईल)</span>
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      All 54 records (ME A4.1 to ME H3.1) and 279 points from this attached PDF have been digitized for Year 2026
+                    </p>
+                  </div>
+                  <a
+                    href={
+                      typeof window !== 'undefined' &&
+                      (window as unknown as { __NQAS_RAW_BRANCH_MODE__?: boolean }).__NQAS_RAW_BRANCH_MODE__
+                        ? './public/assets/aistudio/Misal_Cover_a3865822.pdf'
+                        : './assets/aistudio/Misal_Cover_a3865822.pdf'
+                    }
+                    download="Misal_Cover_PHC_Bhada_Reference.pdf"
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Misal Cover PDF</span>
+                  </a>
+                </div>
+                <div className="h-[65vh] w-full bg-slate-100 border border-slate-300 rounded overflow-hidden">
+                  <iframe
+                    src={
+                      typeof window !== 'undefined' &&
+                      (window as unknown as { __NQAS_RAW_BRANCH_MODE__?: boolean }).__NQAS_RAW_BRANCH_MODE__
+                        ? './public/assets/aistudio/Misal_Cover_a3865822.pdf'
+                        : './assets/aistudio/Misal_Cover_a3865822.pdf'
+                    }
+                    title="Original Attached Misal Cover 60-Page PDF"
+                    className="w-full h-full border-0"
+                  />
+                </div>
               </div>
             </div>
           )}
