@@ -39,6 +39,11 @@ export interface CloudSyncConfig {
   lastSyncedAt: string | null;
 }
 
+function isStaticGitHubPagesHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.endsWith('github.io');
+}
+
 /**
  * Purges any previously saved browser localStorage, sessionStorage, or IndexedDB data
  * so zero application data is ever stored locally in the browser.
@@ -101,7 +106,8 @@ export function applyRecordsMetaMap(
 
 /**
  * Directly syncs all uploaded NQAS 2026 evidence files and Misal Cover record metadata from Google Drive.
- * Never reads or writes browser localStorage or IndexedDB.
+ * Works both with the Express backend (/api/drive/state) and on static GitHub Pages (github.io)
+ * by querying HARDCODED_APPS_SCRIPT_URL directly.
  */
 export async function syncStateDirectlyFromDrive(verifyFiles = false): Promise<{
   filesByPoint: Record<string, EvidenceFile[]>;
@@ -110,38 +116,97 @@ export async function syncStateDirectlyFromDrive(verifyFiles = false): Promise<{
 }> {
   purgeAllLocalBrowserStorage();
 
-  const res = await fetch(
-    `/api/drive/state${verifyFiles ? '?verify=true' : ''}`,
-    {
-      method: 'GET',
-      cache: 'no-store',
+  // 1. Try server API route when not on static GitHub Pages
+  if (!isStaticGitHubPagesHost()) {
+    try {
+      const res = await fetch(
+        `/api/drive/state${verifyFiles ? '?verify=true' : ''}`,
+        {
+          method: 'GET',
+          cache: 'no-store',
+        }
+      );
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const json = (await res.json()) as {
+          ok: boolean;
+          updatedAt?: string;
+          filesByPoint?: Record<string, EvidenceFile[]>;
+          recordsMeta?: Record<
+            string,
+            {
+              department?: string;
+              fileNo?: string;
+              startDate?: string;
+              endDate?: string;
+              year?: string;
+            }
+          >;
+        };
+        if (json && json.ok) {
+          return {
+            filesByPoint: json.filesByPoint || {},
+            records: applyRecordsMetaMap(json.recordsMeta),
+            updatedAt: json.updatedAt || null,
+          };
+        }
+      }
+    } catch {
+      // fall through to direct Apps Script sync
     }
-  );
-
-  if (!res.ok) {
-    throw new Error(`Drive sync failed (${res.status})`);
   }
 
-  const json = (await res.json()) as {
-    ok: boolean;
-    updatedAt?: string;
-    filesByPoint?: Record<string, EvidenceFile[]>;
-    recordsMeta?: Record<
-      string,
-      {
-        department?: string;
-        fileNo?: string;
-        startDate?: string;
-        endDate?: string;
-        year?: string;
-      }
-    >;
-  };
+  // 2. Direct browser sync from hardcoded Google Apps Script URL (for GitHub Pages / static hosting)
+  try {
+    const scriptRes = await fetch(`${HARDCODED_APPS_SCRIPT_URL}?action=listNqasFiles`, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    if (scriptRes.ok) {
+      const scriptJson = (await scriptRes.json()) as {
+        ok?: boolean;
+        updatedAt?: string;
+        filesByPoint?: Record<string, EvidenceFile[]>;
+        recordsMeta?: Record<
+          string,
+          {
+            department?: string;
+            fileNo?: string;
+            startDate?: string;
+            endDate?: string;
+            year?: string;
+          }
+        >;
+        manifest?: {
+          updatedAt?: string;
+          filesByPoint?: Record<string, EvidenceFile[]>;
+          recordsMeta?: Record<
+            string,
+            {
+              department?: string;
+              fileNo?: string;
+              startDate?: string;
+              endDate?: string;
+              year?: string;
+            }
+          >;
+        };
+      };
+      const source = scriptJson.manifest || scriptJson;
+      return {
+        filesByPoint: source.filesByPoint || {},
+        records: applyRecordsMetaMap(source.recordsMeta),
+        updatedAt: source.updatedAt || new Date().toISOString(),
+      };
+    }
+  } catch {
+    // ignore network errors on initial check
+  }
 
   return {
-    filesByPoint: json.filesByPoint || {},
-    records: applyRecordsMetaMap(json.recordsMeta),
-    updatedAt: json.updatedAt || null,
+    filesByPoint: {},
+    records: NQAS_RECORDS_2026,
+    updatedAt: null,
   };
 }
 
@@ -158,22 +223,32 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
   sizeBytes: number;
   dataUrl: string;
 }): Promise<EvidenceFile> {
-  const res = await fetch('/api/drive/upload', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(params),
-  });
-
-  if (res.ok) {
-    const json = (await res.json()) as { ok: boolean; file?: EvidenceFile; error?: string };
-    if (json.ok && json.file) {
-      return json.file;
+  if (!isStaticGitHubPagesHost()) {
+    try {
+      const res = await fetch('/api/drive/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(params),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const json = (await res.json()) as {
+          ok: boolean;
+          file?: EvidenceFile;
+          error?: string;
+        };
+        if (json.ok && json.file) {
+          return json.file;
+        }
+      }
+    } catch {
+      // fall through to direct Apps Script upload
     }
   }
 
-  // Fallback direct POST to hardcoded Apps Script URL if API route is unreachable
+  // Direct POST from browser to hardcoded Apps Script URL (works on GitHub Pages & everywhere)
   const directRes = await uploadToGoogleDriveDirect({
     appsScriptUrl: HARDCODED_APPS_SCRIPT_URL,
     fileName: `NQAS2026_${params.recordNo.replace(/\s+/g, '_')}_${params.rrNo}_${params.fileName}`,
@@ -203,12 +278,36 @@ export async function deleteEvidenceFileDirectlyFromDrive(
   fileId: string,
   pointId: string
 ): Promise<void> {
-  await fetch(
-    `/api/drive/file/${encodeURIComponent(fileId)}?pointId=${encodeURIComponent(pointId)}`,
-    {
-      method: 'DELETE',
+  if (!isStaticGitHubPagesHost()) {
+    try {
+      const res = await fetch(
+        `/api/drive/file/${encodeURIComponent(fileId)}?pointId=${encodeURIComponent(
+          pointId
+        )}`,
+        {
+          method: 'DELETE',
+        }
+      );
+      if (res.ok) return;
+    } catch {
+      // fall through
     }
-  );
+  }
+
+  try {
+    await fetch(HARDCODED_APPS_SCRIPT_URL, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'deleteNqasFile',
+        fileId,
+        pointId,
+      }),
+    });
+  } catch {
+    // ignore
+  }
 }
 
 /**
@@ -220,13 +319,35 @@ export async function syncRecordMetaDirectlyToDrive(
     Pick<NqasMisalRecord, 'department' | 'fileNo' | 'startDate' | 'endDate' | 'year'>
   >
 ): Promise<void> {
-  await fetch('/api/drive/records-meta', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ recordNo, updates }),
-  });
+  if (!isStaticGitHubPagesHost()) {
+    try {
+      const res = await fetch('/api/drive/records-meta', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ recordNo, updates }),
+      });
+      if (res.ok) return;
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    await fetch(HARDCODED_APPS_SCRIPT_URL, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'updateRecordMeta',
+        recordNo,
+        updates,
+      }),
+    });
+  } catch {
+    // ignore
+  }
 }
 
 export function loadSavedRecordsMeta(): NqasMisalRecord[] {

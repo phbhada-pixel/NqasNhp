@@ -16,5 +16,28 @@
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-blue-600 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        var isRawMainTsx = !!document.querySelector('script[src*="src/main.tsx"]');
+        var isGitHubPages = window.location.hostname.indexOf('github.io') !== -1;
+        function loadPrebuiltBundle() {
+          if (window.__NQAS_GH_BUNDLE_LOADED__) return;
+          var root = document.getElementById('root');
+          if (root && root.children.length > 0) return;
+          window.__NQAS_GH_BUNDLE_LOADED__ = true;
+          var link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = './gh-bundle/app.css';
+          document.head.appendChild(link);
+          var s = document.createElement('script');
+          s.type = 'module';
+          s.src = './gh-bundle/app.js';
+          document.body.appendChild(s);
+        }
+        if (isRawMainTsx && isGitHubPages) {
+          loadPrebuiltBundle();
+        }
+      })();
+    </script>
   </body>
 </html>
