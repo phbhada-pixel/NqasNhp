@@ -1,5 +1,9 @@
-import { EvidenceFile, NQAS_RECORDS_2026, NqasMisalRecord } from '../data/nqasData';
-import { uploadToGoogleDriveDirect } from './directDriveService';
+import { ALL_NQAS_POINTS, EvidenceFile, NQAS_RECORDS_2026, NqasMisalRecord } from '../data/nqasData';
+import {
+  buildDriveDownloadUrl,
+  extractDriveFileId,
+  uploadToGoogleDriveDirect,
+} from './directDriveService';
 
 export const HARDCODED_DRIVE_EMAIL = 'nhpbhada@gmail.com';
 export const HARDCODED_DRIVE_LABEL = 'NHP Bhada Official Drive (nhpbhada@gmail.com)';
@@ -88,6 +92,15 @@ function readLocalDriveSyncMeta(): LocalDriveSyncMeta {
   }
 }
 
+function sanitizeDataUrlForHost(file: EvidenceFile): string {
+  const raw = file.dataUrl || '';
+  if (raw.startsWith('data:')) return raw;
+  if (isStaticGitHubPagesHost() && raw.startsWith('/api/drive/file/')) {
+    return '';
+  }
+  return raw;
+}
+
 function writeLocalDriveSyncMeta(meta: LocalDriveSyncMeta): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
@@ -100,17 +113,23 @@ function writeLocalDriveSyncMeta(meta: LocalDriveSyncMeta): void {
   try {
     const compactIndex: Record<string, EvidenceFile[]> = {};
     for (const pid of Object.keys(meta.filesIndexByPoint || {})) {
-      compactIndex[pid] = (meta.filesIndexByPoint[pid] || []).map((f) => ({
-        ...f,
-        dataUrl:
-          f.dataUrl && f.dataUrl.length > 180_000
-            ? isStaticGitHubPagesHost()
-              ? f.remoteUrl || ''
-              : `/api/drive/file/${encodeURIComponent(f.id)}?mimeType=${encodeURIComponent(
-                  f.mimeType
-                )}&name=${encodeURIComponent(f.name)}`
-            : f.dataUrl,
-      }));
+      compactIndex[pid] = (meta.filesIndexByPoint[pid] || []).map((f) => {
+        const driveId = f.driveFileId || extractDriveFileId(f.remoteUrl || f.dataUrl || f.id);
+        return {
+          ...f,
+          driveFileId: driveId || f.driveFileId,
+          dataUrl:
+            f.dataUrl && f.dataUrl.length > 180_000
+              ? isStaticGitHubPagesHost()
+                ? ''
+                : `/api/drive/file/${encodeURIComponent(
+                    driveId || f.id
+                  )}?mimeType=${encodeURIComponent(f.mimeType)}&name=${encodeURIComponent(
+                    f.name
+                  )}`
+              : sanitizeDataUrlForHost(f),
+        };
+      });
     }
     window.localStorage.setItem(
       DRIVE_META_STORAGE_KEY,
@@ -247,6 +266,90 @@ function applyRecordsMetaMap(
   });
 }
 
+function resolveCanonicalPointId(
+  rawPointId: string,
+  fileMeta: Partial<EvidenceFile> & { recordNo?: string; rrNo?: string }
+): string {
+  if (rawPointId && ALL_NQAS_POINTS.some((p) => p.id === rawPointId)) {
+    return rawPointId;
+  }
+  const recNo = (fileMeta.recordNo || '').trim();
+  const rrNo = (fileMeta.rrNo || '').trim();
+  if (recNo && rrNo) {
+    const matched = ALL_NQAS_POINTS.find(
+      (p) => p.recordNo === recNo && p.rrNo.toLowerCase() === rrNo.toLowerCase()
+    );
+    if (matched) return matched.id;
+  }
+  if (rawPointId) {
+    const rrMatch = rawPointId.match(/(RR-\d+)/i);
+    if (rrMatch) {
+      const matched = ALL_NQAS_POINTS.find(
+        (p) => p.rrNo.toLowerCase() === rrMatch[1].toLowerCase()
+      );
+      if (matched) return matched.id;
+    }
+  }
+  return rawPointId;
+}
+
+function normalizeRemoteFilesMap(
+  rawMap: Record<string, Array<EvidenceFile & { recordNo?: string; rrNo?: string }>> | undefined,
+  deletedFileIds: Set<string>
+): Record<string, EvidenceFile[]> {
+  const normalized: Record<string, EvidenceFile[]> = {};
+  if (!rawMap) return normalized;
+
+  for (const rawPid of Object.keys(rawMap)) {
+    for (const item of rawMap[rawPid] || []) {
+      if (!item) continue;
+      const driveId =
+        item.driveFileId || extractDriveFileId(item.remoteUrl || item.dataUrl || item.id);
+      const canonicalId = driveId || item.id;
+      if (!canonicalId || deletedFileIds.has(canonicalId) || deletedFileIds.has(item.id)) {
+        continue;
+      }
+      const canonicalPointId = resolveCanonicalPointId(item.pointId || rawPid, item);
+      if (!canonicalPointId) continue;
+
+      const cleanDataUrl =
+        item.dataUrl && item.dataUrl.startsWith('data:')
+          ? item.dataUrl
+          : isStaticGitHubPagesHost()
+          ? ''
+          : driveId
+          ? `/api/drive/file/${encodeURIComponent(driveId)}?mimeType=${encodeURIComponent(
+              item.mimeType || 'application/pdf'
+            )}&name=${encodeURIComponent(item.name || 'evidence.pdf')}`
+          : '';
+
+      const normalizedItem: EvidenceFile = {
+        id: canonicalId,
+        driveFileId: driveId || undefined,
+        pointId: canonicalPointId,
+        name: item.name || 'Evidence_2026.pdf',
+        mimeType:
+          item.mimeType === 'image/png' || item.mimeType === 'image/jpeg'
+            ? item.mimeType
+            : 'application/pdf',
+        sizeBytes: Number(item.sizeBytes) || 0,
+        dataUrl: cleanDataUrl,
+        uploadedAt: item.uploadedAt || new Date().toISOString(),
+        storageLocation: 'cloud-drive',
+        remoteUrl:
+          item.remoteUrl ||
+          (driveId ? `https://drive.google.com/file/d/${encodeURIComponent(driveId)}/view` : undefined),
+      };
+
+      if (!normalized[canonicalPointId]) normalized[canonicalPointId] = [];
+      if (!normalized[canonicalPointId].some((x) => x.id === normalizedItem.id)) {
+        normalized[canonicalPointId].push(normalizedItem);
+      }
+    }
+  }
+  return normalized;
+}
+
 function mergeFilesByPointMaps(
   primary: Record<string, EvidenceFile[]>,
   secondary: Record<string, EvidenceFile[]>,
@@ -261,22 +364,38 @@ function mergeFilesByPointMaps(
   for (const pid of allPointIds) {
     const byId = new Map<string, EvidenceFile>();
     for (const f of secondary[pid] || []) {
-      if (!f || deletedFileIds.has(f.id)) continue;
-      byId.set(f.id, f);
+      if (!f) continue;
+      const fid = f.driveFileId || extractDriveFileId(f.remoteUrl || f.dataUrl || f.id) || f.id;
+      if (deletedFileIds.has(fid) || deletedFileIds.has(f.id)) continue;
+      byId.set(fid, {
+        ...f,
+        id: fid,
+        driveFileId: f.driveFileId || extractDriveFileId(f.remoteUrl || f.dataUrl || f.id) || undefined,
+        dataUrl: sanitizeDataUrlForHost(f),
+      });
     }
     for (const f of primary[pid] || []) {
-      if (!f || deletedFileIds.has(f.id)) continue;
-      const existing = byId.get(f.id);
+      if (!f) continue;
+      const fid = f.driveFileId || extractDriveFileId(f.remoteUrl || f.dataUrl || f.id) || f.id;
+      if (deletedFileIds.has(fid) || deletedFileIds.has(f.id)) continue;
+      const existing = byId.get(fid);
       // Prefer data: base64 URL if present in either source for instant inline PDF rendering
-      const preferredDataUrl =
-        existing?.dataUrl?.startsWith('data:')
-          ? existing.dataUrl
-          : f.dataUrl?.startsWith('data:')
-          ? f.dataUrl
-          : f.dataUrl || existing?.dataUrl || '';
-      byId.set(f.id, {
+      const cleanPrimaryDataUrl = sanitizeDataUrlForHost(f);
+      const cleanExistingDataUrl = existing ? sanitizeDataUrlForHost(existing) : '';
+      const preferredDataUrl = cleanExistingDataUrl.startsWith('data:')
+        ? cleanExistingDataUrl
+        : cleanPrimaryDataUrl.startsWith('data:')
+        ? cleanPrimaryDataUrl
+        : cleanPrimaryDataUrl || cleanExistingDataUrl || '';
+      byId.set(fid, {
         ...(existing || {}),
         ...f,
+        id: fid,
+        driveFileId:
+          f.driveFileId ||
+          existing?.driveFileId ||
+          extractDriveFileId(f.remoteUrl || f.dataUrl || fid) ||
+          undefined,
         dataUrl: preferredDataUrl,
       });
     }
@@ -291,29 +410,35 @@ function mergeFilesByPointMaps(
 async function pushUpdatedManifestToGoogleDriveFromClient(
   filesByPoint: Record<string, EvidenceFile[]>,
   recordsMeta: Record<string, RecordMetaOverride>,
-  pointNotes: Record<string, string>
+  pointNotes: Record<string, string>,
+  deletedFileIds: string[] = []
 ): Promise<string | null> {
   try {
     const strippedFilesByPoint: Record<string, Array<Omit<EvidenceFile, 'dataUrl'>>> = {};
     for (const pid of Object.keys(filesByPoint)) {
-      strippedFilesByPoint[pid] = (filesByPoint[pid] || []).map(({ dataUrl: _omit, ...rest }) => rest);
+      strippedFilesByPoint[pid] = (filesByPoint[pid] || []).map(({ dataUrl: _omit, ...rest }) => ({
+        ...rest,
+        driveFileId: rest.driveFileId || extractDriveFileId(rest.remoteUrl || rest.id) || undefined,
+      }));
     }
     const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
       filesByPoint: strippedFilesByPoint,
+      deletedFileIds,
       recordsMeta,
       pointNotes,
     };
-    const jsonStr = JSON.stringify(payload);
-    const base64Data = btoa(unescape(encodeURIComponent(jsonStr)));
+    const manifestJson = JSON.stringify(payload);
+    const base64Data = btoa(unescape(encodeURIComponent(manifestJson)));
 
     const res = await fetch(HARDCODED_APPS_SCRIPT_URL, {
       method: 'POST',
       redirect: 'follow',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
-        action: 'uploadNqasFile',
+        action: 'saveManifest',
+        manifestJson,
         recordNo: 'NQAS_2026_SYNC_INDEX',
         rrNo: 'INDEX',
         fileName: '_NQAS_2026_DRIVE_MANIFEST.json',
@@ -334,10 +459,128 @@ async function pushUpdatedManifestToGoogleDriveFromClient(
 }
 
 /**
- * Directly syncs all uploaded evidence files, point data entry notes, and Misal Cover 2026 metadata
- * from Google Drive and merges with the browser's Google Drive Sync Mirror so data persists 100% across page refreshes.
+ * Fetches an evidence PDF or Photo's real dataUrl directly from Google Drive (via local AI Studio proxy
+ * or cross-origin Apps Script `getNqasFile`), caches it in IndexedDB, and returns the resolved dataUrl.
  */
-export async function syncStateDirectlyFromDrive(): Promise<DriveSyncedState> {
+export async function resolveAndCacheEvidenceDataUrl(
+  file: EvidenceFile
+): Promise<string | null> {
+  if (file.dataUrl && file.dataUrl.startsWith('data:')) {
+    return file.dataUrl;
+  }
+
+  const driveId =
+    file.driveFileId || extractDriveFileId(file.remoteUrl || file.dataUrl || file.id);
+
+  // 1. If on AI Studio backend, try local proxy JSON endpoint
+  if (!isStaticGitHubPagesHost() && (driveId || file.dataUrl.startsWith('/api/drive/file/'))) {
+    try {
+      const proxyUrl = file.dataUrl.startsWith('/api/drive/file/')
+        ? `${file.dataUrl}${file.dataUrl.includes('?') ? '&' : '?'}format=dataUrl`
+        : `/api/drive/file/${encodeURIComponent(driveId)}?mimeType=${encodeURIComponent(
+            file.mimeType
+          )}&name=${encodeURIComponent(file.name)}&format=dataUrl`;
+      const res = await fetch(proxyUrl, { cache: 'no-store' });
+      if (res.ok) {
+        const json = (await res.json()) as { ok?: boolean; dataUrl?: string };
+        if (json.ok && json.dataUrl && json.dataUrl.startsWith('data:')) {
+          await saveFileToMirrorIdb({ ...file, driveFileId: driveId || file.driveFileId, dataUrl: json.dataUrl });
+          return json.dataUrl;
+        }
+      }
+    } catch {
+      // fall through to Apps Script direct fetch
+    }
+  }
+
+  // 2. Cross-origin fetch via hardcoded Apps Script `getNqasFile` (works on GitHub Pages & everywhere)
+  if (driveId) {
+    try {
+      const scriptRes = await fetch(
+        `${HARDCODED_APPS_SCRIPT_URL}?action=getNqasFile&fileId=${encodeURIComponent(driveId)}`,
+        { method: 'GET', redirect: 'follow' }
+      );
+      if (scriptRes.ok) {
+        const scriptJson = (await scriptRes.json()) as {
+          ok?: boolean;
+          dataUrl?: string;
+          base64Data?: string;
+          mimeType?: string;
+        };
+        const resolvedDataUrl =
+          scriptJson.dataUrl && scriptJson.dataUrl.startsWith('data:')
+            ? scriptJson.dataUrl
+            : scriptJson.base64Data
+            ? `data:${scriptJson.mimeType || file.mimeType || 'application/pdf'};base64,${scriptJson.base64Data}`
+            : '';
+        if (scriptJson.ok && resolvedDataUrl) {
+          await saveFileToMirrorIdb({
+            ...file,
+            driveFileId: driveId,
+            dataUrl: resolvedDataUrl,
+          });
+          return resolvedDataUrl;
+        }
+      }
+    } catch {
+      // ignore if Apps Script hasn't been updated yet
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Triggers a reliable download of any EvidenceFile on both AI Studio and GitHub Pages.
+ */
+export async function downloadEvidenceFile(file: EvidenceFile): Promise<void> {
+  const driveId =
+    file.driveFileId || extractDriveFileId(file.remoteUrl || file.dataUrl || file.id);
+
+  let href = file.dataUrl && file.dataUrl.startsWith('data:') ? file.dataUrl : '';
+  if (!href) {
+    const resolved = await resolveAndCacheEvidenceDataUrl(file);
+    if (resolved) href = resolved;
+  }
+
+  if (href) {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return;
+  }
+
+  if (!isStaticGitHubPagesHost() && file.dataUrl) {
+    const a = document.createElement('a');
+    a.href = file.dataUrl;
+    a.download = file.name;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return;
+  }
+
+  if (driveId) {
+    const a = document.createElement('a');
+    a.href = buildDriveDownloadUrl(driveId);
+    a.download = file.name;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+}
+
+/**
+ * Directly syncs all uploaded evidence files, point data entry notes, and Misal Cover 2026 metadata
+ * from Google Drive and merges with the browser's Google Drive Sync Mirror so data persists 100% across
+ * both AI Studio and GitHub Pages.
+ */
+export async function syncStateDirectlyFromDrive(forceSync = false): Promise<DriveSyncedState> {
   const localMeta = readLocalDriveSyncMeta();
   const idbFilesByPoint = await loadAllFilesFromMirrorIdb();
   const deletedSet = new Set(localMeta.deletedFileIds || []);
@@ -354,13 +597,17 @@ export async function syncStateDirectlyFromDrive(): Promise<DriveSyncedState> {
     ...(localMeta.pointNotes || {}),
   };
   let latestUpdatedAt: string | null = localMeta.updatedAt || null;
+  let manifestFileId = localMeta.manifestFileId || '';
 
-  // 1. Server-side Google Drive proxy endpoint (/api/drive/state)
+  const localTime = Date.parse(localMeta.updatedAt || '') || 0;
+
+  // 1. Server-side Google Drive proxy endpoint (/api/drive/state) when running inside AI Studio
   if (!isStaticGitHubPagesHost()) {
     try {
-      const query = localMeta.manifestFileId
-        ? `?manifestFileId=${encodeURIComponent(localMeta.manifestFileId)}`
-        : '';
+      const params = new URLSearchParams();
+      if (localMeta.manifestFileId) params.set('manifestFileId', localMeta.manifestFileId);
+      if (forceSync) params.set('forceSync', '1');
+      const query = params.toString() ? `?${params.toString()}` : '';
       const res = await fetch(`/api/drive/state${query}`, { cache: 'no-store' });
       const contentType = res.headers.get('content-type') || '';
       if (res.ok && contentType.includes('application/json')) {
@@ -369,27 +616,32 @@ export async function syncStateDirectlyFromDrive(): Promise<DriveSyncedState> {
           manifestFileId?: string;
           updatedAt?: string;
           filesByPoint?: Record<string, EvidenceFile[]>;
+          deletedFileIds?: string[];
           recordsMeta?: Record<string, RecordMetaOverride>;
           pointNotes?: Record<string, string>;
         };
         if (json.ok) {
+          for (const dId of json.deletedFileIds || []) deletedSet.add(dId);
+          const remoteTime = Date.parse(json.updatedAt || '') || 0;
+          const remoteIsNewer = remoteTime >= localTime || !localMeta.updatedAt;
+
+          const normalizedRemoteFiles = normalizeRemoteFilesMap(json.filesByPoint, deletedSet);
           combinedFilesByPoint = mergeFilesByPointMaps(
             combinedFilesByPoint,
-            json.filesByPoint || {},
+            normalizedRemoteFiles,
             deletedSet
           );
-          combinedRecordsMeta = {
-            ...(json.recordsMeta || {}),
-            ...combinedRecordsMeta,
-          };
-          combinedPointNotes = {
-            ...(json.pointNotes || {}),
-            ...combinedPointNotes,
-          };
+          combinedRecordsMeta = remoteIsNewer
+            ? { ...combinedRecordsMeta, ...(json.recordsMeta || {}) }
+            : { ...(json.recordsMeta || {}), ...combinedRecordsMeta };
+          combinedPointNotes = remoteIsNewer
+            ? { ...combinedPointNotes, ...(json.pointNotes || {}) }
+            : { ...(json.pointNotes || {}), ...combinedPointNotes };
           latestUpdatedAt = json.updatedAt || latestUpdatedAt;
+          manifestFileId = json.manifestFileId || manifestFileId;
 
           writeLocalDriveSyncMeta({
-            manifestFileId: json.manifestFileId || localMeta.manifestFileId,
+            manifestFileId,
             updatedAt: latestUpdatedAt || new Date().toISOString(),
             recordsMeta: combinedRecordsMeta,
             pointNotes: combinedPointNotes,
@@ -410,47 +662,69 @@ export async function syncStateDirectlyFromDrive(): Promise<DriveSyncedState> {
     }
   }
 
-  // 2. Direct browser sync from hardcoded Google Apps Script URL
+  // 2. Direct browser sync from hardcoded Google Apps Script URL (GitHub Pages & static hosts)
   try {
-    const scriptRes = await fetch(`${HARDCODED_APPS_SCRIPT_URL}?action=listNqasFiles`, {
-      method: 'GET',
-      redirect: 'follow',
-    });
+    const scriptRes = await fetch(
+      `${HARDCODED_APPS_SCRIPT_URL}?action=listNqasFiles&_t=${Date.now()}`,
+      {
+        method: 'GET',
+        redirect: 'follow',
+      }
+    );
     if (scriptRes.ok) {
       const scriptJson = (await scriptRes.json()) as {
         ok?: boolean;
+        supportsListAndRead?: boolean;
+        manifestFileId?: string;
         updatedAt?: string;
         filesByPoint?: Record<string, EvidenceFile[]>;
+        deletedFileIds?: string[];
         recordsMeta?: Record<string, RecordMetaOverride>;
         pointNotes?: Record<string, string>;
         manifest?: {
           updatedAt?: string;
           filesByPoint?: Record<string, EvidenceFile[]>;
+          deletedFileIds?: string[];
           recordsMeta?: Record<string, RecordMetaOverride>;
           pointNotes?: Record<string, string>;
         };
       };
       const source = scriptJson.manifest || scriptJson;
-      if (source.filesByPoint) {
-        combinedFilesByPoint = mergeFilesByPointMaps(
-          combinedFilesByPoint,
-          source.filesByPoint,
-          deletedSet
-        );
+      if (scriptJson.ok && (scriptJson.supportsListAndRead || source.filesByPoint || source.pointNotes || source.recordsMeta)) {
+        for (const dId of source.deletedFileIds || []) deletedSet.add(dId);
+        const remoteTime = Date.parse(source.updatedAt || '') || 0;
+        const remoteIsNewer = remoteTime >= localTime || !localMeta.updatedAt;
+
+        if (source.filesByPoint) {
+          const normalizedRemoteFiles = normalizeRemoteFilesMap(source.filesByPoint, deletedSet);
+          combinedFilesByPoint = mergeFilesByPointMaps(
+            normalizedRemoteFiles,
+            combinedFilesByPoint,
+            deletedSet
+          );
+        }
+        if (source.recordsMeta) {
+          combinedRecordsMeta = remoteIsNewer
+            ? { ...combinedRecordsMeta, ...source.recordsMeta }
+            : { ...source.recordsMeta, ...combinedRecordsMeta };
+        }
+        if (source.pointNotes) {
+          combinedPointNotes = remoteIsNewer
+            ? { ...combinedPointNotes, ...source.pointNotes }
+            : { ...source.pointNotes, ...combinedPointNotes };
+        }
+        latestUpdatedAt = source.updatedAt || latestUpdatedAt;
+        manifestFileId = scriptJson.manifestFileId || manifestFileId;
+
+        writeLocalDriveSyncMeta({
+          manifestFileId,
+          updatedAt: latestUpdatedAt || new Date().toISOString(),
+          recordsMeta: combinedRecordsMeta,
+          pointNotes: combinedPointNotes,
+          deletedFileIds: Array.from(deletedSet),
+          filesIndexByPoint: combinedFilesByPoint,
+        });
       }
-      if (source.recordsMeta) {
-        combinedRecordsMeta = {
-          ...source.recordsMeta,
-          ...combinedRecordsMeta,
-        };
-      }
-      if (source.pointNotes) {
-        combinedPointNotes = {
-          ...source.pointNotes,
-          ...combinedPointNotes,
-        };
-      }
-      latestUpdatedAt = source.updatedAt || latestUpdatedAt;
     }
   } catch {
     // ignore network errors on initial check
@@ -518,8 +792,10 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
       rrNo: params.rrNo,
     });
 
+    const driveId = directRes.fileId || `drive_${params.pointId}_${Date.now()}`;
     uploadedFile = {
-      id: directRes.fileId || `drive_${params.pointId}_${Date.now()}`,
+      id: driveId,
+      driveFileId: directRes.fileId || undefined,
       pointId: params.pointId,
       name: params.fileName,
       mimeType: params.mimeType,
@@ -527,7 +803,9 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
       dataUrl: params.dataUrl,
       uploadedAt: new Date().toISOString(),
       storageLocation: 'cloud-drive',
-      remoteUrl: directRes.driveViewUrl,
+      remoteUrl:
+        directRes.driveViewUrl ||
+        (directRes.fileId ? `https://drive.google.com/file/d/${directRes.fileId}/view` : undefined),
     };
   }
 
@@ -554,7 +832,8 @@ export async function uploadEvidenceFileDirectlyToDrive(params: {
     void pushUpdatedManifestToGoogleDriveFromClient(
       updatedFilesIndex,
       meta.recordsMeta,
-      meta.pointNotes
+      meta.pointNotes,
+      updatedDeletedIds
     ).then((newManifestId) => {
       if (newManifestId) {
         const latest = readLocalDriveSyncMeta();
@@ -580,13 +859,17 @@ export async function deleteEvidenceFileDirectlyFromDrive(
   const meta = readLocalDriveSyncMeta();
   const updatedIndex: Record<string, EvidenceFile[]> = { ...meta.filesIndexByPoint };
   if (pointId && updatedIndex[pointId]) {
-    updatedIndex[pointId] = updatedIndex[pointId].filter((f) => f.id !== fileId);
+    updatedIndex[pointId] = updatedIndex[pointId].filter(
+      (f) => f.id !== fileId && f.driveFileId !== fileId
+    );
     if (updatedIndex[pointId].length === 0) {
       delete updatedIndex[pointId];
     }
   } else {
     for (const pid of Object.keys(updatedIndex)) {
-      updatedIndex[pid] = (updatedIndex[pid] || []).filter((f) => f.id !== fileId);
+      updatedIndex[pid] = (updatedIndex[pid] || []).filter(
+        (f) => f.id !== fileId && f.driveFileId !== fileId
+      );
       if (updatedIndex[pid].length === 0) {
         delete updatedIndex[pid];
       }
@@ -595,11 +878,12 @@ export async function deleteEvidenceFileDirectlyFromDrive(
 
   const deletedSet = new Set(meta.deletedFileIds || []);
   deletedSet.add(fileId);
+  const deletedList = Array.from(deletedSet);
 
   writeLocalDriveSyncMeta({
     ...meta,
     updatedAt: new Date().toISOString(),
-    deletedFileIds: Array.from(deletedSet),
+    deletedFileIds: deletedList,
     filesIndexByPoint: updatedIndex,
   });
 
@@ -622,7 +906,7 @@ export async function deleteEvidenceFileDirectlyFromDrive(
   try {
     await fetch(HARDCODED_APPS_SCRIPT_URL, {
       method: 'POST',
-      mode: 'no-cors',
+      redirect: 'follow',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
         action: 'deleteNqasFile',
@@ -633,6 +917,13 @@ export async function deleteEvidenceFileDirectlyFromDrive(
   } catch {
     // ignore
   }
+
+  void pushUpdatedManifestToGoogleDriveFromClient(
+    updatedIndex,
+    meta.recordsMeta,
+    meta.pointNotes,
+    deletedList
+  );
 }
 
 const pointNoteSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -681,7 +972,8 @@ export async function syncPointNoteDirectlyToDrive(
     await pushUpdatedManifestToGoogleDriveFromClient(
       latestMeta.filesIndexByPoint,
       latestMeta.recordsMeta,
-      latestMeta.pointNotes
+      latestMeta.pointNotes,
+      latestMeta.deletedFileIds
     );
   };
 
@@ -746,7 +1038,8 @@ export async function syncRecordMetaDirectlyToDrive(
   void pushUpdatedManifestToGoogleDriveFromClient(
     meta.filesIndexByPoint,
     updatedRecordsMeta,
-    meta.pointNotes
+    meta.pointNotes,
+    meta.deletedFileIds
   );
 }
 

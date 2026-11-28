@@ -129,19 +129,33 @@ function mergeManifestStates(
     }
   }
 
+  const baseTime = Date.parse(base.updatedAt || '') || 0;
+  const incomingTime = Date.parse(incoming.updatedAt || '') || 0;
+  const incomingIsNewer = incomingTime > baseTime;
+
   return {
     version: 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(Math.max(baseTime, incomingTime, Date.now())).toISOString(),
     filesByPoint: mergedFiles,
     deletedFileIds: Array.from(deletedSet),
-    pointNotes: {
-      ...(incoming.pointNotes || {}),
-      ...(base.pointNotes || {}),
-    },
-    recordsMeta: {
-      ...(incoming.recordsMeta || {}),
-      ...(base.recordsMeta || {}),
-    },
+    pointNotes: incomingIsNewer
+      ? {
+          ...(base.pointNotes || {}),
+          ...(incoming.pointNotes || {}),
+        }
+      : {
+          ...(incoming.pointNotes || {}),
+          ...(base.pointNotes || {}),
+        },
+    recordsMeta: incomingIsNewer
+      ? {
+          ...(base.recordsMeta || {}),
+          ...(incoming.recordsMeta || {}),
+        }
+      : {
+          ...(incoming.recordsMeta || {}),
+          ...(base.recordsMeta || {}),
+        },
   };
 }
 
@@ -160,7 +174,8 @@ async function syncManifestToGoogleDriveInBackground(): Promise<void> {
       const snapshot: DriveManifestState = JSON.parse(
         JSON.stringify(authoritativeServerState)
       );
-      const base64Data = Buffer.from(JSON.stringify(snapshot), 'utf-8').toString('base64');
+      const manifestJson = JSON.stringify(snapshot);
+      const base64Data = Buffer.from(manifestJson, 'utf-8').toString('base64');
       const res = await fetch(HARDCODED_APPS_SCRIPT_URL, {
         method: 'POST',
         redirect: 'follow',
@@ -168,7 +183,8 @@ async function syncManifestToGoogleDriveInBackground(): Promise<void> {
           'Content-Type': 'text/plain;charset=utf-8',
         },
         body: JSON.stringify({
-          action: 'uploadNqasFile',
+          action: 'saveManifest',
+          manifestJson,
           recordNo: 'NQAS_2026_SYNC_INDEX',
           rrNo: 'INDEX',
           fileName: '_NQAS_2026_DRIVE_MANIFEST.json',
@@ -192,6 +208,42 @@ async function syncManifestToGoogleDriveInBackground(): Promise<void> {
 }
 
 async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): Promise<void> {
+  // 1. Check Apps Script listNqasFiles endpoint (shared source with GitHub Pages)
+  try {
+    const scriptRes = await fetch(`${HARDCODED_APPS_SCRIPT_URL}?action=listNqasFiles`, {
+      method: 'GET',
+      redirect: 'follow',
+    });
+    if (scriptRes.ok) {
+      const scriptJson = (await scriptRes.json()) as {
+        ok?: boolean;
+        supportsListAndRead?: boolean;
+        manifestFileId?: string;
+        updatedAt?: string;
+        filesByPoint?: Record<string, DriveSyncedFileMeta[]>;
+        deletedFileIds?: string[];
+        pointNotes?: Record<string, string>;
+        recordsMeta?: DriveManifestState['recordsMeta'];
+      };
+      if (scriptJson && scriptJson.ok && (scriptJson.supportsListAndRead || scriptJson.filesByPoint)) {
+        if (scriptJson.manifestFileId && scriptJson.manifestFileId.length > 5) {
+          currentManifestFileId = scriptJson.manifestFileId;
+        }
+        authoritativeServerState = mergeManifestStates(authoritativeServerState, {
+          updatedAt: scriptJson.updatedAt,
+          filesByPoint: scriptJson.filesByPoint || {},
+          deletedFileIds: scriptJson.deletedFileIds || [],
+          pointNotes: scriptJson.pointNotes || {},
+          recordsMeta: scriptJson.recordsMeta || {},
+        });
+        persistAuthoritativeStateToDisk();
+      }
+    }
+  } catch {
+    // ignore Apps Script list check errors
+  }
+
+  // 2. Fallback direct download by known manifestFileId
   const targetId =
     preferredManifestId && preferredManifestId.length > 5
       ? preferredManifestId
@@ -218,17 +270,23 @@ async function startServer() {
 
   app.use(express.json({ limit: '50mb' }));
 
-  let hasHydratedRemote = false;
+  let lastRemoteHydrateAt = 0;
 
   // GET /api/drive/state -> Directly syncs all uploaded NQAS 2026 files, point notes, and record metadata
   app.get('/api/drive/state', async (req, res) => {
     try {
       const preferredManifestId =
         typeof req.query.manifestFileId === 'string' ? req.query.manifestFileId : undefined;
+      const forceSync = req.query.forceSync === '1';
+      const now = Date.now();
 
-      if (!hasHydratedRemote || (preferredManifestId && preferredManifestId !== currentManifestFileId)) {
+      if (
+        forceSync ||
+        now - lastRemoteHydrateAt > 3000 ||
+        (preferredManifestId && preferredManifestId !== currentManifestFileId)
+      ) {
         await hydrateFromRemoteGoogleDriveOnce(preferredManifestId);
-        hasHydratedRemote = true;
+        lastRemoteHydrateAt = Date.now();
       }
 
       const deletedSet = new Set<string>(authoritativeServerState.deletedFileIds || []);
@@ -249,6 +307,8 @@ async function startServer() {
             id: fileId,
             driveFileId: fileId,
             storageLocation: 'cloud-drive',
+            remoteUrl:
+              item.remoteUrl || `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`,
             dataUrl: `/api/drive/file/${encodeURIComponent(
               fileId
             )}?mimeType=${encodeURIComponent(item.mimeType)}&name=${encodeURIComponent(
@@ -267,6 +327,7 @@ async function startServer() {
         manifestFileId: currentManifestFileId,
         updatedAt: authoritativeServerState.updatedAt,
         filesByPoint: hydratedFilesByPoint,
+        deletedFileIds: authoritativeServerState.deletedFileIds || [],
         recordsMeta: authoritativeServerState.recordsMeta || {},
         pointNotes: authoritativeServerState.pointNotes || {},
       });

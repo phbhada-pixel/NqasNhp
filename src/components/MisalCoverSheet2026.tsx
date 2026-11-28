@@ -9,6 +9,7 @@ import {
   Camera,
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord, NqasReferencePoint } from '../data/nqasData';
+import { downloadEvidenceFile } from '../utils/storageService';
 
 interface MisalCoverSheet2026Props {
   record: NqasMisalRecord;
@@ -355,15 +356,15 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                                   <span className="truncate max-w-[130px]">{file.name}</span>
                                 </button>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                  <a
-                                    href={file.dataUrl}
-                                    download={file.name}
-                                    className="text-slate-500 hover:text-slate-900 shrink-0"
+                                  <button
+                                    type="button"
+                                    onClick={() => void downloadEvidenceFile(file)}
+                                    className="text-slate-500 hover:text-slate-900 shrink-0 cursor-pointer"
                                     title={`Download ${file.name}`}
                                     aria-label={`Download ${file.name}`}
                                   >
                                     <Download className="w-3.5 h-3.5" />
-                                  </a>
+                                  </button>
                                 </div>
                               </div>
                             ))}

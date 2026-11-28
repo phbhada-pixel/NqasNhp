@@ -46,6 +46,58 @@ export function extractDriveFolderId(input: string): string {
   return '';
 }
 
+/**
+ * Extracts a Google Drive file ID from a Drive URL, local proxy URL (/api/drive/file/<id>),
+ * or raw file ID string.
+ */
+export function extractDriveFileId(input?: string): string {
+  const trimmed = (input || '').trim();
+  if (!trimmed) return '';
+
+  // Match /api/drive/file/<fileId>
+  const proxyMatch = trimmed.match(/\/api\/drive\/file\/([a-zA-Z0-9_-]+)/);
+  if (proxyMatch && proxyMatch[1]) {
+    return proxyMatch[1];
+  }
+
+  // Match https://drive.google.com/file/d/<fileId>/...
+  const fileMatch = trimmed.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch && fileMatch[1]) {
+    return fileMatch[1];
+  }
+
+  // Match ?id=<fileId> or &id=<fileId>
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch && idParamMatch[1]) {
+    return idParamMatch[1];
+  }
+
+  // Raw Google Drive file ID (excluding generated local IDs like "drive_ME_A4.1_1_171234")
+  if (
+    !trimmed.includes('/') &&
+    !trimmed.includes(':') &&
+    !trimmed.startsWith('drive_') &&
+    !trimmed.startsWith('test_') &&
+    /^[a-zA-Z0-9_-]{18,}$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  return '';
+}
+
+export function buildDrivePreviewUrl(fileId: string): string {
+  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/preview`;
+}
+
+export function buildDriveDownloadUrl(fileId: string): string {
+  return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+}
+
+export function buildDriveImageThumbnailUrl(fileId: string): string {
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`;
+}
+
 export const DEFAULT_HARDCODED_DRIVE_EMAIL = 'nhpbhada@gmail.com';
 export const DEFAULT_DRIVE_ROOT_FOLDER_NAME = 'NQAS_2026_PHC_Bhada';
 export const DEFAULT_HARDCODED_APPS_SCRIPT_URL =
@@ -745,9 +797,61 @@ function getOrCreateRootFolder_(rootName, targetFolderId) {
 
 function doGet(e) {
   try {
+    var params = (e && e.parameter) ? e.parameter : {};
+    var action = params.action || "status";
     var rootFolder = getOrCreateRootFolder_(ROOT_FOLDER_NAME, DEFAULT_TARGET_FOLDER_ID);
+
+    // 1. Fetch a single PDF or Photo file's base64 bytes for cross-origin GitHub Pages rendering
+    if (action === "getNqasFile" && params.fileId) {
+      var targetFile = DriveApp.getFileById(params.fileId);
+      var blob = targetFile.getBlob();
+      var sizeBytes = blob.getBytes().length;
+      var mimeType = blob.getContentType() || targetFile.getMimeType() || "application/pdf";
+      if (sizeBytes > 24 * 1024 * 1024) {
+        return ContentService.createTextOutput(JSON.stringify({
+          ok: false,
+          tooLarge: true,
+          fileId: params.fileId,
+          fileName: targetFile.getName(),
+          mimeType: mimeType,
+          sizeBytes: sizeBytes,
+          viewUrl: "https://drive.google.com/file/d/" + params.fileId + "/view"
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+      var base64Data = Utilities.base64Encode(blob.getBytes());
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        fileId: params.fileId,
+        fileName: targetFile.getName(),
+        mimeType: mimeType,
+        sizeBytes: sizeBytes,
+        base64Data: base64Data,
+        dataUrl: "data:" + mimeType + ";base64," + base64Data
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // 2. List manifest state + scan all record subfolders in NQAS_2026_PHC_Bhada
+    if (action === "listNqasFiles") {
+      var manifestState = readManifestFromRoot_(rootFolder);
+      var mergedState = scanSubfoldersIntoState_(rootFolder, manifestState);
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        supportsListAndRead: true,
+        accountEmail: HARDCODED_DRIVE_ACCOUNT,
+        folderId: rootFolder.getId(),
+        folderName: rootFolder.getName(),
+        updatedAt: mergedState.updatedAt,
+        manifestFileId: mergedState.manifestFileId || "",
+        filesByPoint: mergedState.filesByPoint || {},
+        deletedFileIds: mergedState.deletedFileIds || [],
+        pointNotes: mergedState.pointNotes || {},
+        recordsMeta: mergedState.recordsMeta || {}
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     return ContentService.createTextOutput(JSON.stringify({
       ok: true,
+      supportsListAndRead: true,
       accountEmail: HARDCODED_DRIVE_ACCOUNT,
       folderId: rootFolder.getId(),
       folderName: rootFolder.getName(),
@@ -762,6 +866,115 @@ function doGet(e) {
   }
 }
 
+function findOrCreateManifestFile_(rootFolder, initialJson) {
+  var files = rootFolder.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
+  if (files.hasNext()) {
+    return files.next();
+  }
+  var created = rootFolder.createFile(
+    "_NQAS_2026_DRIVE_MANIFEST.json",
+    initialJson || JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {} }),
+    "application/json"
+  );
+  try {
+    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {}
+  return created;
+}
+
+function readManifestFromRoot_(rootFolder) {
+  var empty = { version: 1, updatedAt: "", manifestFileId: "", filesByPoint: {}, deletedFileIds: [], pointNotes: {}, recordsMeta: {} };
+  try {
+    var rootFiles = rootFolder.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
+    if (rootFiles.hasNext()) {
+      var f = rootFiles.next();
+      var parsed = JSON.parse(f.getBlob().getDataAsString("UTF-8"));
+      parsed.manifestFileId = f.getId();
+      return parsed;
+    }
+    var syncFolders = rootFolder.getFoldersByName("NQAS_2026_SYNC_INDEX");
+    if (syncFolders.hasNext()) {
+      var sf = syncFolders.next();
+      var subFiles = sf.getFilesByName("_NQAS_2026_DRIVE_MANIFEST.json");
+      var latestFile = null;
+      while (subFiles.hasNext()) {
+        var cand = subFiles.next();
+        if (!latestFile || cand.getLastUpdated().getTime() > latestFile.getLastUpdated().getTime()) {
+          latestFile = cand;
+        }
+      }
+      if (latestFile) {
+        var parsedSub = JSON.parse(latestFile.getBlob().getDataAsString("UTF-8"));
+        parsedSub.manifestFileId = latestFile.getId();
+        return parsedSub;
+      }
+    }
+  } catch (e) {}
+  return empty;
+}
+
+function scanSubfoldersIntoState_(rootFolder, state) {
+  var deletedMap = {};
+  var deletedList = state.deletedFileIds || [];
+  for (var d = 0; d < deletedList.length; d++) {
+    deletedMap[deletedList[d]] = true;
+  }
+  var filesByPoint = state.filesByPoint || {};
+  var seenIds = {};
+  for (var pid in filesByPoint) {
+    var arr = filesByPoint[pid] || [];
+    var filtered = [];
+    for (var i = 0; i < arr.length; i++) {
+      var item = arr[i];
+      var fid = item.driveFileId || item.id;
+      if (!fid || deletedMap[fid]) continue;
+      seenIds[fid] = true;
+      filtered.push(item);
+    }
+    if (filtered.length > 0) filesByPoint[pid] = filtered;
+    else delete filesByPoint[pid];
+  }
+
+  var folders = rootFolder.getFolders();
+  while (folders.hasNext()) {
+    var sub = folders.next();
+    var subName = sub.getName();
+    if (subName === "NQAS_2026_SYNC_INDEX") continue;
+    var subFiles = sub.getFiles();
+    while (subFiles.hasNext()) {
+      var df = subFiles.next();
+      var dfId = df.getId();
+      if (df.isTrashed() || deletedMap[dfId] || seenIds[dfId]) continue;
+      var fname = df.getName();
+      if (fname === "_NQAS_2026_DRIVE_MANIFEST.json" || fname === "NQAS_2026_PHC_Bhada_Drive_Connected.txt") continue;
+      var rrMatch = fname.match(/NQAS2026_([^_]+_[^_]+)_([^_]+)_(.+)/);
+      var mime = df.getMimeType() || "application/pdf";
+      if (rrMatch) {
+        var recKey = rrMatch[1].replace(/_/g, " ");
+        var rrNo = rrMatch[2];
+        var origName = rrMatch[3];
+        var fallbackPointId = recKey.replace(/\\s+/g, "_") + "_" + rrNo;
+        if (!filesByPoint[fallbackPointId]) filesByPoint[fallbackPointId] = [];
+        filesByPoint[fallbackPointId].push({
+          id: dfId,
+          driveFileId: dfId,
+          pointId: fallbackPointId,
+          recordNo: recKey,
+          rrNo: rrNo,
+          name: origName,
+          mimeType: mime,
+          sizeBytes: df.getSize(),
+          uploadedAt: df.getDateCreated().toISOString(),
+          storageLocation: "cloud-drive",
+          remoteUrl: "https://drive.google.com/file/d/" + dfId + "/view"
+        });
+      }
+    }
+  }
+  state.filesByPoint = filesByPoint;
+  return state;
+}
+
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
@@ -774,10 +987,34 @@ function doPost(e) {
     if (action === "testAndCreateRootFolder") {
       return ContentService.createTextOutput(JSON.stringify({
         ok: true,
+        supportsListAndRead: true,
         accountEmail: HARDCODED_DRIVE_ACCOUNT,
         folderId: rootFolder.getId(),
         folderName: rootFolder.getName(),
         folderUrl: rootFolder.getUrl()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Save/update shared manifest JSON in place
+    if (action === "saveManifest" || payload.fileName === "_NQAS_2026_DRIVE_MANIFEST.json") {
+      var manifestStr = payload.manifestJson || (payload.base64Data ? Utilities.newBlob(Utilities.base64Decode(payload.base64Data)).getDataAsString("UTF-8") : "{}");
+      var mf = findOrCreateManifestFile_(rootFolder, manifestStr);
+      mf.setContent(manifestStr);
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        fileId: mf.getId(),
+        updatedAt: new Date().toISOString()
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    // Delete file from Google Drive
+    if (action === "deleteNqasFile" && payload.fileId) {
+      try {
+        DriveApp.getFileById(payload.fileId).setTrashed(true);
+      } catch (delErr) {}
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        deletedFileId: payload.fileId
       })).setMimeType(ContentService.MimeType.JSON);
     }
 

@@ -21,6 +21,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Save,
+  RefreshCw,
 } from 'lucide-react';
 import {
   EvidenceFile,
@@ -37,6 +38,7 @@ import {
 } from './utils/nqasLogic';
 import {
   deleteEvidenceFileDirectlyFromDrive,
+  downloadEvidenceFile,
   loadSavedFilesByPoint,
   loadSavedPointNotes,
   loadSavedRecordsMeta,
@@ -120,6 +122,7 @@ export default function App() {
   } | null>(null);
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
   useEffect(() => {
     try {
@@ -138,10 +141,27 @@ export default function App() {
     }
   }, [selectedArea, selectedRecordNo, selectedSubPointId]);
 
+  const runCloudSync = async (forceSync = false, showNotice = false) => {
+    setIsSyncing(true);
+    try {
+      const synced = await syncStateDirectlyFromDrive(forceSync);
+      setFilesByPoint(synced.filesByPoint);
+      setRecords(synced.records);
+      setPointNotes(synced.pointNotes);
+      if (showNotice) {
+        setBannerNotice('✓ सर्व डेटा व अपलोड केलेल्या PDF फाईल्स ताज्या केल्या (Synced).');
+      }
+    } catch {
+      // ignore transient sync error
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   useEffect(() => {
     let mounted = true;
     purgeAllLocalBrowserStorage();
-    syncStateDirectlyFromDrive()
+    syncStateDirectlyFromDrive(true)
       .then((synced) => {
         if (mounted) {
           setFilesByPoint(synced.filesByPoint);
@@ -153,8 +173,31 @@ export default function App() {
       .catch(() => {
         if (mounted) setIsLoadingDb(false);
       });
+
+    let lastFocusSyncAt = Date.now();
+    const handleFocusSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncAt < 8000) return;
+      lastFocusSyncAt = now;
+      void syncStateDirectlyFromDrive(true)
+        .then((synced) => {
+          if (mounted) {
+            setFilesByPoint(synced.filesByPoint);
+            setRecords(synced.records);
+            setPointNotes(synced.pointNotes);
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('focus', handleFocusSync);
+    document.addEventListener('visibilitychange', handleFocusSync);
+
     return () => {
       mounted = false;
+      window.removeEventListener('focus', handleFocusSync);
+      document.removeEventListener('visibilitychange', handleFocusSync);
     };
   }, []);
 
@@ -474,21 +517,21 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-950 font-bold text-base pb-20 md:pb-0">
       {/* Top Bar: Large Bold Typography */}
-      <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-3 md:gap-8 px-3 md:px-6 py-3.5 bg-white border-b-2 border-slate-300 shadow-xs">
+      <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-2 xl:gap-4 px-3 md:px-5 py-3 bg-white border-b-2 border-slate-300 shadow-xs">
         <a
           href="#top"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('checklist');
           }}
-          className="text-base sm:text-lg md:text-xl font-extrabold tracking-tight text-slate-950 min-w-0 truncate sm:whitespace-nowrap sm:shrink-0"
+          className="text-sm sm:text-base xl:text-lg font-extrabold tracking-tight text-slate-950 min-w-0 truncate shrink"
         >
           NQAS 2026 · प्राथमिक आरोग्य केंद्र भादा
         </a>
 
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-6 text-base font-extrabold text-slate-700"
+          className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-sm xl:text-base font-extrabold text-slate-700 shrink-0"
         >
           <button
             type="button"
@@ -542,24 +585,34 @@ export default function App() {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void runCloudSync(true, true)}
+            disabled={isSyncing}
+            aria-label="Sync latest data and PDFs"
+            className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 text-sm font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">सिंक (Sync)</span>
+          </button>
           <button
             type="button"
             onClick={() => window.print()}
             aria-label="Print current view"
-            className="inline-flex items-center gap-1.5 px-3 md:px-4 py-2 text-sm md:text-base font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 text-sm font-extrabold text-slate-900 bg-slate-100 hover:bg-slate-200 border-2 border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Printer className="w-4 h-4 md:w-5 md:h-5" />
-            <span className="hidden sm:inline">Print (प्रिंट)</span>
+            <Printer className="w-4 h-4" />
+            <span className="hidden sm:inline">प्रिंट (Print)</span>
           </button>
           <button
             type="button"
             onClick={() => openCombinedForRecord(activeCoverRecord)}
-            className="inline-flex items-center gap-1.5 px-3.5 md:px-4 py-2 text-sm md:text-base font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 xl:px-3.5 py-2 text-sm font-extrabold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <Layers className="w-4 h-4 md:w-5 md:h-5" />
-            <span className="hidden sm:inline">Combined PDF (एकत्रित PDF)</span>
-            <span className="sm:hidden">एकत्रित PDF</span>
+            <Layers className="w-4 h-4" />
+            <span className="hidden sm:inline">एकत्रित PDF</span>
+            <span className="sm:hidden">PDF</span>
           </button>
         </div>
       </header>
@@ -1424,14 +1477,14 @@ export default function App() {
                                     >
                                       <Eye className="w-5 h-5" />
                                     </button>
-                                    <a
-                                      href={file.dataUrl}
-                                      download={file.name}
+                                    <button
+                                      type="button"
+                                      onClick={() => void downloadEvidenceFile(file)}
                                       aria-label={`Download ${file.name}`}
-                                      className="p-1.5 text-slate-700 hover:text-slate-950"
+                                      className="p-1.5 text-slate-700 hover:text-slate-950 cursor-pointer"
                                     >
                                       <Download className="w-5 h-5" />
-                                    </a>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1750,15 +1803,15 @@ export default function App() {
                                             >
                                               <Eye className="w-4 h-4" />
                                             </button>
-                                            <a
-                                              href={file.dataUrl}
-                                              download={file.name}
+                                            <button
+                                              type="button"
+                                              onClick={() => void downloadEvidenceFile(file)}
                                               aria-label={`Download ${file.name}`}
-                                              className="text-slate-700 hover:text-slate-950"
+                                              className="text-slate-700 hover:text-slate-950 cursor-pointer"
                                               title="Download"
                                             >
                                               <Download className="w-4 h-4" />
-                                            </a>
+                                            </button>
                                             {deletingFileId === file.id ? (
                                               <button
                                                 type="button"

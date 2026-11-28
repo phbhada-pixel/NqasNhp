@@ -6,6 +6,7 @@ import {
 
 export interface EvidenceFile {
   id: string;
+  driveFileId?: string;
   pointId: string;
   name: string;
   mimeType: 'application/pdf' | 'image/jpeg' | 'image/png';

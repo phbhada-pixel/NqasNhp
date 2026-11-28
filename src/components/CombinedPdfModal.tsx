@@ -472,7 +472,11 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                     <div className="space-y-2">
                       <div className="border border-slate-300 rounded bg-white overflow-hidden">
                         <iframe
-                          src={`${singlePagePdfUrl || file.dataUrl}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`}
+                          src={
+                            (singlePagePdfUrl || file.dataUrl).includes('drive.google.com/')
+                              ? singlePagePdfUrl || file.dataUrl
+                              : `${singlePagePdfUrl || file.dataUrl}#toolbar=0&navpanes=0&scrollbar=0&view=FitH`
+                          }
                           title={`${file.name} - Page ${pageNumberInFile}`}
                           className="w-full h-[840px] border-0 bg-white"
                         />

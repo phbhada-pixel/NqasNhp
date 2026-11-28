@@ -1,5 +1,13 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { EvidenceFile, NqasMisalRecord, NqasReferencePoint } from '../data/nqasData';
+import {
+  buildDriveImageThumbnailUrl,
+  buildDrivePreviewUrl,
+  extractDriveFileId,
+} from './directDriveService';
+import { resolveAndCacheEvidenceDataUrl } from './storageService';
+
+const resolvedBytesCache = new Map<string, Uint8Array>();
 
 function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   const base64Index = dataUrl.indexOf(';base64,');
@@ -13,16 +21,42 @@ function dataUrlToUint8Array(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-async function resolveEvidenceFileBytes(file: EvidenceFile): Promise<Uint8Array> {
+export async function resolveEvidenceFileBytes(file: EvidenceFile): Promise<Uint8Array> {
+  const cacheKey = file.driveFileId || file.id;
+  const cached = resolvedBytesCache.get(cacheKey);
+  if (cached) return cached;
+
   if (file.dataUrl && file.dataUrl.startsWith('data:')) {
-    return dataUrlToUint8Array(file.dataUrl);
+    const decoded = dataUrlToUint8Array(file.dataUrl);
+    resolvedBytesCache.set(cacheKey, decoded);
+    return decoded;
   }
-  const response = await fetch(file.dataUrl);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch evidence file from Drive (${response.status})`);
+
+  // Try cross-origin Apps Script or AI Studio proxy resolution & IndexedDB caching
+  const resolvedDataUrl = await resolveAndCacheEvidenceDataUrl(file);
+  if (resolvedDataUrl && resolvedDataUrl.startsWith('data:')) {
+    const decoded = dataUrlToUint8Array(resolvedDataUrl);
+    resolvedBytesCache.set(cacheKey, decoded);
+    return decoded;
   }
-  const arrayBuf = await response.arrayBuffer();
-  return new Uint8Array(arrayBuf);
+
+  const isStaticGh =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('github.io') ||
+      Boolean((window as unknown as { __NQAS_RAW_BRANCH_MODE__?: boolean }).__NQAS_RAW_BRANCH_MODE__));
+
+  if (file.dataUrl && !(isStaticGh && file.dataUrl.startsWith('/api/drive/file/'))) {
+    const response = await fetch(file.dataUrl);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch evidence file from Drive (${response.status})`);
+    }
+    const arrayBuf = await response.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuf);
+    resolvedBytesCache.set(cacheKey, bytes);
+    return bytes;
+  }
+
+  throw new Error('Could not load PDF/Photo binary bytes from cross-origin storage');
 }
 
 function uint8ArrayToDataUrl(bytes: Uint8Array, mimeType = 'application/pdf'): string {
@@ -836,8 +870,19 @@ export async function expandEvidenceFilesIntoContinuousPages(
   for (const { file, point } of items) {
     const isPdf =
       file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const driveId =
+      file.driveFileId || extractDriveFileId(file.remoteUrl || file.dataUrl || file.id);
 
     if (!isPdf) {
+      let imageSrc = file.dataUrl;
+      if (!imageSrc || !imageSrc.startsWith('data:')) {
+        const resolved = await resolveAndCacheEvidenceDataUrl(file);
+        if (resolved) {
+          imageSrc = resolved;
+        } else if (driveId) {
+          imageSrc = buildDriveImageThumbnailUrl(driveId);
+        }
+      }
       continuousPages.push({
         id: `${file.id}_page_1`,
         pageNumberInCombined: nextCombinedPageNo++,
@@ -846,7 +891,7 @@ export async function expandEvidenceFilesIntoContinuousPages(
         isPdf: false,
         pageNumberInFile: 1,
         totalPagesInFile: 1,
-        renderedImageUrl: file.dataUrl,
+        renderedImageUrl: imageSrc || null,
         singlePagePdfUrl: null,
         fullFilePdfUrl: null,
       });
@@ -900,6 +945,11 @@ export async function expandEvidenceFilesIntoContinuousPages(
       }
     } catch (err) {
       console.warn('Fallback inline PDF page for', file.name, err);
+      const fallbackUrl = driveId
+        ? buildDrivePreviewUrl(driveId)
+        : file.dataUrl && !file.dataUrl.startsWith('/api/drive/file/')
+        ? file.dataUrl
+        : null;
       continuousPages.push({
         id: `${file.id}_page_1`,
         pageNumberInCombined: nextCombinedPageNo++,
@@ -909,8 +959,8 @@ export async function expandEvidenceFilesIntoContinuousPages(
         pageNumberInFile: 1,
         totalPagesInFile: 1,
         renderedImageUrl: null,
-        singlePagePdfUrl: file.dataUrl,
-        fullFilePdfUrl: file.dataUrl,
+        singlePagePdfUrl: fallbackUrl,
+        fullFilePdfUrl: fallbackUrl,
       });
     }
   }

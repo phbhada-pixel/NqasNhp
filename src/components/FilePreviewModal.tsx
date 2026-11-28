@@ -5,6 +5,15 @@ import {
   ContinuousEvidencePage,
   expandEvidenceFilesIntoContinuousPages,
 } from '../utils/pdfMerger';
+import {
+  buildDriveImageThumbnailUrl,
+  buildDrivePreviewUrl,
+  extractDriveFileId,
+} from '../utils/directDriveService';
+import {
+  downloadEvidenceFile,
+  resolveAndCacheEvidenceDataUrl,
+} from '../utils/storageService';
 
 interface FilePreviewModalProps {
   file: EvidenceFile | null;
@@ -24,6 +33,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pages, setPages] = useState<ContinuousEvidencePage[]>([]);
   const [loadingPages, setLoadingPages] = useState(false);
+  const [resolvedPhotoUrl, setResolvedPhotoUrl] = useState<string>('');
 
   useEffect(() => {
     let active = true;
@@ -32,8 +42,27 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
     async function loadFilePages() {
       if (!file || !point) {
         setPages([]);
+        setResolvedPhotoUrl('');
         return;
       }
+      const isPdfFile =
+        file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (!isPdfFile) {
+        if (file.dataUrl && file.dataUrl.startsWith('data:')) {
+          setResolvedPhotoUrl(file.dataUrl);
+        } else {
+          const driveId =
+            file.driveFileId || extractDriveFileId(file.remoteUrl || file.dataUrl || file.id);
+          const resolved = await resolveAndCacheEvidenceDataUrl(file);
+          if (active) {
+            setResolvedPhotoUrl(
+              resolved || (driveId ? buildDriveImageThumbnailUrl(driveId) : file.dataUrl || '')
+            );
+          }
+        }
+        return;
+      }
+
       setLoadingPages(true);
       try {
         const expanded = await expandEvidenceFilesIntoContinuousPages([{ file, point }]);
@@ -71,6 +100,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
 
   const isPdf =
     file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  const driveId =
+    file.driveFileId || extractDriveFileId(file.remoteUrl || file.dataUrl || file.id);
+  const safeFallbackIframeUrl =
+    file.dataUrl && file.dataUrl.startsWith('data:')
+      ? file.dataUrl
+      : driveId
+      ? buildDrivePreviewUrl(driveId)
+      : file.dataUrl;
 
   return (
     <div
@@ -105,14 +142,14 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
               <Layers className="w-3.5 h-3.5" />
               <span>Combined PDF</span>
             </button>
-            <a
-              href={file.dataUrl}
-              download={file.name}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+            <button
+              type="button"
+              onClick={() => void downloadEvidenceFile(file)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Download</span>
-            </a>
+            </button>
             {!confirmDelete ? (
               <button
                 type="button"
@@ -157,48 +194,62 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
           {!isPdf ? (
             <div className="bg-white border border-slate-300 rounded p-4 flex items-center justify-center max-w-3xl mx-auto">
               <img
-                src={file.dataUrl}
+                src={resolvedPhotoUrl || file.dataUrl}
                 alt={file.name}
                 referrerPolicy="no-referrer"
                 className="max-w-full max-h-[75vh] object-contain bg-white rounded"
               />
             </div>
           ) : pages.length > 0 ? (
-            pages.map((p) => (
-              <div
-                key={p.id}
-                className="bg-white border border-slate-300 rounded p-3 md:p-4 max-w-3xl mx-auto space-y-2"
-              >
-                <div className="flex items-center justify-between text-xs font-mono text-slate-600 border-b border-slate-200 pb-2">
-                  <span>
-                    {file.name} — Page {p.pageNumberInFile} of {p.totalPagesInFile}
-                  </span>
-                  <span>
-                    {point.recordNo} · {point.rrNo}
-                  </span>
+            pages.map((p) => {
+              const rawFrameSrc = p.singlePagePdfUrl || safeFallbackIframeUrl || '';
+              const frameSrc = rawFrameSrc.includes('drive.google.com/')
+                ? rawFrameSrc
+                : `${rawFrameSrc}#toolbar=0&navpanes=0&view=FitH`;
+              return (
+                <div
+                  key={p.id}
+                  className="bg-white border border-slate-300 rounded p-3 md:p-4 max-w-3xl mx-auto space-y-2"
+                >
+                  <div className="flex items-center justify-between text-xs font-mono text-slate-600 border-b border-slate-200 pb-2">
+                    <span>
+                      {file.name} — Page {p.pageNumberInFile} of {p.totalPagesInFile}
+                    </span>
+                    <span>
+                      {point.recordNo} · {point.rrNo}
+                    </span>
+                  </div>
+                  {p.renderedImageUrl ? (
+                    <img
+                      src={p.renderedImageUrl}
+                      alt={`${file.name} - Page ${p.pageNumberInFile}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-auto object-contain rounded border border-slate-200 bg-white"
+                    />
+                  ) : (
+                    <iframe
+                      src={frameSrc}
+                      title={`${file.name} - Page ${p.pageNumberInFile}`}
+                      className="w-full h-[800px] border border-slate-300 bg-white rounded"
+                    />
+                  )}
                 </div>
-                {p.renderedImageUrl ? (
-                  <img
-                    src={p.renderedImageUrl}
-                    alt={`${file.name} - Page ${p.pageNumberInFile}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-auto object-contain rounded border border-slate-200 bg-white"
-                  />
-                ) : (
-                  <iframe
-                    src={`${p.singlePagePdfUrl || file.dataUrl}#toolbar=0&navpanes=0&view=FitH`}
-                    title={`${file.name} - Page ${p.pageNumberInFile}`}
-                    className="w-full h-[800px] border border-slate-300 bg-white rounded"
-                  />
-                )}
-              </div>
-            ))
-          ) : (
+              );
+            })
+          ) : loadingPages ? (
+            <div className="bg-white border border-slate-300 rounded p-8 max-w-3xl mx-auto text-center text-sm font-semibold text-slate-700">
+              Loading PDF preview...
+            </div>
+          ) : safeFallbackIframeUrl ? (
             <iframe
-              src={file.dataUrl}
+              src={safeFallbackIframeUrl}
               title={file.name}
-              className="w-full h-full border border-slate-300 bg-white rounded"
+              className="w-full h-full min-h-[75vh] border border-slate-300 bg-white rounded"
             />
+          ) : (
+            <div className="bg-white border border-slate-300 rounded p-8 max-w-3xl mx-auto text-center text-sm font-semibold text-slate-700">
+              Preview unavailable. Please use Download to open this file.
+            </div>
           )}
         </div>
       </div>

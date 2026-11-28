@@ -325,3 +325,39 @@ test('filterNqasPoints supports subPointId cascade filtering and pointNotes mark
   assert.equal(completedOnly[0].id, 'ME_A4.1_2');
 });
 
+test('extractDriveFileId and Apps Script cross-origin helpers support AI Studio and GitHub Pages sync', async () => {
+  const {
+    extractDriveFileId,
+    buildDrivePreviewUrl,
+    buildDriveDownloadUrl,
+    getDirectGoogleDriveAppsScriptCode,
+  } = await import('./directDriveService');
+
+  assert.equal(
+    extractDriveFileId('/api/drive/file/1ABCdefGHIjklMNOpqrstUVWxyz12?mimeType=application%2Fpdf'),
+    '1ABCdefGHIjklMNOpqrstUVWxyz12'
+  );
+  assert.equal(
+    extractDriveFileId('https://drive.google.com/file/d/1ABCdefGHIjklMNOpqrstUVWxyz12/view'),
+    '1ABCdefGHIjklMNOpqrstUVWxyz12'
+  );
+  assert.equal(extractDriveFileId('1ABCdefGHIjklMNOpqrstUVWxyz12'), '1ABCdefGHIjklMNOpqrstUVWxyz12');
+  assert.equal(extractDriveFileId('drive_ME_A4.1_1_17123456'), '');
+
+  assert.equal(
+    buildDrivePreviewUrl('1ABCdefGHIjklMNOpqrstUVWxyz12'),
+    'https://drive.google.com/file/d/1ABCdefGHIjklMNOpqrstUVWxyz12/preview'
+  );
+  assert.equal(
+    buildDriveDownloadUrl('1ABCdefGHIjklMNOpqrstUVWxyz12'),
+    'https://drive.google.com/uc?export=download&id=1ABCdefGHIjklMNOpqrstUVWxyz12'
+  );
+
+  const code = getDirectGoogleDriveAppsScriptCode('', 'nhpbhada@gmail.com');
+  assert.ok(code.includes('action === "listNqasFiles"'));
+  assert.ok(code.includes('action === "getNqasFile"'));
+  assert.ok(code.includes('action === "saveManifest"'));
+  assert.ok(code.includes('action === "deleteNqasFile"'));
+});
+
+
