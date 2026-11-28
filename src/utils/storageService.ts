@@ -9,7 +9,11 @@ import {
   DriveSyncStatus,
   EMPTY_LOCK_STATE,
   LockTargetType,
+  ManifestLockPayloadLike,
   applyLockToggle,
+  decodeBase64Utf8Json,
+  embedLocksIntoRecordsMeta,
+  extractLocksFromManifestPayload,
   isFileLocked,
   isPointLocked,
   isRecordLocked,
@@ -68,10 +72,12 @@ type RecordMetaOverride = {
   year?: string;
 };
 
+type RecordMetaMap = Record<string, RecordMetaOverride | Record<string, unknown>>;
+
 interface InMemoryDriveState {
   manifestFileId: string;
   updatedAt: string;
-  recordsMeta: Record<string, RecordMetaOverride>;
+  recordsMeta: RecordMetaMap;
   pointNotes: Record<string, string>;
   deletedFileIds: string[];
   filesIndexByPoint: Record<string, EvidenceFile[]>;
@@ -308,12 +314,12 @@ export interface DriveSyncedState {
 }
 
 function applyRecordsMetaMap(
-  recordsMeta?: Record<string, RecordMetaOverride>
+  recordsMeta?: RecordMetaMap
 ): NqasMisalRecord[] {
   if (!recordsMeta) return NQAS_RECORDS_2026;
   return NQAS_RECORDS_2026.map((r) => {
-    const custom = recordsMeta[r.recordNo];
-    if (!custom) return r;
+    const custom = recordsMeta[r.recordNo] as RecordMetaOverride | undefined;
+    if (!custom || typeof custom !== 'object') return r;
     return {
       ...r,
       department: custom.department ?? r.department,
@@ -415,7 +421,7 @@ function normalizeRemoteFilesMap(
 
 async function pushUpdatedManifestToGoogleDriveFromClient(
   filesByPoint: Record<string, EvidenceFile[]>,
-  recordsMeta: Record<string, RecordMetaOverride>,
+  recordsMeta: RecordMetaMap,
   pointNotes: Record<string, string>,
   deletedFileIds: string[] = [],
   locks: DriveLockState = inMemoryDriveState.locks
@@ -429,12 +435,14 @@ async function pushUpdatedManifestToGoogleDriveFromClient(
       }));
     }
     const cleanLocks = normalizeLockState(locks);
+    const mergedRecordsMeta = embedLocksIntoRecordsMeta(recordsMeta, cleanLocks);
+    inMemoryDriveState.recordsMeta = mergedRecordsMeta;
     const payload = {
       version: 1,
       updatedAt: new Date().toISOString(),
       filesByPoint: strippedFilesByPoint,
       deletedFileIds,
-      recordsMeta,
+      recordsMeta: mergedRecordsMeta,
       pointNotes,
       lockedPoints: cleanLocks.lockedPoints,
       lockedRecords: cleanLocks.lockedRecords,
@@ -597,7 +605,7 @@ async function applyAuthoritativeRemoteSnapshot(
     updatedAt?: string;
     filesByPoint?: Record<string, EvidenceFile[]>;
     deletedFileIds?: string[];
-    recordsMeta?: Record<string, RecordMetaOverride>;
+    recordsMeta?: RecordMetaMap;
     pointNotes?: Record<string, string>;
     lockedPoints?: Record<string, boolean>;
     lockedRecords?: Record<string, boolean>;
@@ -623,11 +631,8 @@ async function applyAuthoritativeRemoteSnapshot(
 
   const recordsMeta = remote.recordsMeta || {};
   const pointNotes = remote.pointNotes || {};
-  const locks = normalizeLockState({
-    lockedPoints: remote.lockedPoints,
-    lockedRecords: remote.lockedRecords,
-    lockedFileIds: remote.lockedFileIds,
-  });
+  const lockResolution = extractLocksFromManifestPayload(remote, inMemoryDriveState.locks);
+  const locks = lockResolution.locks;
   const updatedAt = remote.updatedAt || new Date().toISOString();
 
   inMemoryDriveState = {
@@ -683,7 +688,7 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
           updatedAt?: string;
           filesByPoint?: Record<string, EvidenceFile[]>;
           deletedFileIds?: string[];
-          recordsMeta?: Record<string, RecordMetaOverride>;
+          recordsMeta?: RecordMetaMap;
           pointNotes?: Record<string, string>;
           lockedPoints?: Record<string, boolean>;
           lockedRecords?: Record<string, boolean>;
@@ -715,7 +720,7 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
         updatedAt?: string;
         filesByPoint?: Record<string, EvidenceFile[]>;
         deletedFileIds?: string[];
-        recordsMeta?: Record<string, RecordMetaOverride>;
+        recordsMeta?: RecordMetaMap;
         pointNotes?: Record<string, string>;
         lockedPoints?: Record<string, boolean>;
         lockedRecords?: Record<string, boolean>;
@@ -724,7 +729,7 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
           updatedAt?: string;
           filesByPoint?: Record<string, EvidenceFile[]>;
           deletedFileIds?: string[];
-          recordsMeta?: Record<string, RecordMetaOverride>;
+          recordsMeta?: RecordMetaMap;
           pointNotes?: Record<string, string>;
           lockedPoints?: Record<string, boolean>;
           lockedRecords?: Record<string, boolean>;
@@ -739,6 +744,47 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
           source.pointNotes !== undefined ||
           source.recordsMeta !== undefined)
       ) {
+        let lockResolution = extractLocksFromManifestPayload(source, inMemoryDriveState.locks);
+        const manifestIdToRead =
+          (scriptJson.manifestFileId && scriptJson.manifestFileId.length > 5
+            ? scriptJson.manifestFileId
+            : inMemoryDriveState.manifestFileId) || '';
+
+        if (!lockResolution.hasAuthoritativeLocks && manifestIdToRead) {
+          try {
+            const manifestRes = await fetch(
+              `${HARDCODED_APPS_SCRIPT_URL}?action=getNqasFile&fileId=${encodeURIComponent(
+                manifestIdToRead
+              )}&_t=${Date.now()}`,
+              { method: 'GET', redirect: 'follow' }
+            );
+            if (manifestRes.ok) {
+              const manifestFileJson = (await manifestRes.json()) as {
+                ok?: boolean;
+                trashed?: boolean;
+                base64Data?: string;
+                dataUrl?: string;
+              };
+              if (manifestFileJson.ok && !manifestFileJson.trashed) {
+                const decoded = decodeBase64Utf8Json(
+                  manifestFileJson.base64Data || manifestFileJson.dataUrl || ''
+                );
+                if (decoded) {
+                  const recovered = extractLocksFromManifestPayload(
+                    decoded as ManifestLockPayloadLike,
+                    lockResolution.locks
+                  );
+                  if (recovered.hasAuthoritativeLocks) {
+                    lockResolution = recovered;
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore fallback manifest read errors
+          }
+        }
+
         return await applyAuthoritativeRemoteSnapshot(
           {
             manifestFileId: scriptJson.manifestFileId,
@@ -747,9 +793,9 @@ export async function syncStateDirectlyFromDrive(forceSync = false): Promise<Dri
             deletedFileIds: source.deletedFileIds || [],
             recordsMeta: source.recordsMeta || {},
             pointNotes: source.pointNotes || {},
-            lockedPoints: source.lockedPoints || {},
-            lockedRecords: source.lockedRecords || {},
-            lockedFileIds: source.lockedFileIds || {},
+            lockedPoints: lockResolution.locks.lockedPoints,
+            lockedRecords: lockResolution.locks.lockedRecords,
+            lockedFileIds: lockResolution.locks.lockedFileIds,
           },
           cachedDataUrls
         );
@@ -1078,10 +1124,11 @@ export async function syncRecordMetaDirectlyToDrive(
   beginTrackedDriveWrite();
   let succeeded = false;
   try {
-    const updatedRecordsMeta: Record<string, RecordMetaOverride> = {
+    const prevMeta = (inMemoryDriveState.recordsMeta[recordNo] || {}) as RecordMetaOverride;
+    const updatedRecordsMeta: RecordMetaMap = {
       ...inMemoryDriveState.recordsMeta,
       [recordNo]: {
-        ...(inMemoryDriveState.recordsMeta[recordNo] || {}),
+        ...prevMeta,
         ...updates,
         year: '2026',
       },
@@ -1138,6 +1185,7 @@ export async function syncLockStateDirectlyToDrive(
     inMemoryDriveState = {
       ...inMemoryDriveState,
       updatedAt: new Date().toISOString(),
+      recordsMeta: embedLocksIntoRecordsMeta(inMemoryDriveState.recordsMeta, nextLocks),
       locks: nextLocks,
     };
 

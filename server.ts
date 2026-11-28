@@ -3,6 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 
+import {
+  DriveLockState,
+  decodeBase64Utf8Json,
+  embedLocksIntoRecordsMeta,
+  extractLocksFromManifestPayload,
+  normalizeLockState,
+  type ManifestLockPayloadLike,
+} from './src/utils/nqasLogic';
+
 const HARDCODED_APPS_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbw71twBlKLyHtp9nXvd8zGCgLhd3eKO5f3EUKqs6fsBPhWHe9E4FlyaPzNwA2Jrb9nDow/exec';
 
@@ -32,16 +41,7 @@ export interface DriveManifestState {
   filesByPoint: Record<string, DriveSyncedFileMeta[]>;
   deletedFileIds?: string[];
   pointNotes?: Record<string, string>;
-  recordsMeta: Record<
-    string,
-    {
-      department?: string;
-      fileNo?: string;
-      startDate?: string;
-      endDate?: string;
-      year?: string;
-    }
-  >;
+  recordsMeta: Record<string, Record<string, unknown>>;
   lockedPoints?: Record<string, boolean>;
   lockedRecords?: Record<string, boolean>;
   lockedFileIds?: Record<string, boolean>;
@@ -121,6 +121,18 @@ async function syncManifestToGoogleDrive(): Promise<void> {
       do {
         pendingManifestSync = false;
         authoritativeServerState.updatedAt = new Date().toISOString();
+        const cleanLocks: DriveLockState = normalizeLockState({
+          lockedPoints: authoritativeServerState.lockedPoints,
+          lockedRecords: authoritativeServerState.lockedRecords,
+          lockedFileIds: authoritativeServerState.lockedFileIds,
+        });
+        authoritativeServerState.lockedPoints = cleanLocks.lockedPoints;
+        authoritativeServerState.lockedRecords = cleanLocks.lockedRecords;
+        authoritativeServerState.lockedFileIds = cleanLocks.lockedFileIds;
+        authoritativeServerState.recordsMeta = embedLocksIntoRecordsMeta(
+          authoritativeServerState.recordsMeta,
+          cleanLocks
+        );
         const snapshot: DriveManifestState = JSON.parse(
           JSON.stringify(authoritativeServerState)
         );
@@ -200,6 +212,69 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
         if (scriptJson.manifestFileId && scriptJson.manifestFileId.length > 5) {
           currentManifestFileId = scriptJson.manifestFileId;
         }
+
+        const previousLocks: DriveLockState = hasHydratedFromDrive
+          ? normalizeLockState({
+              lockedPoints: authoritativeServerState.lockedPoints,
+              lockedRecords: authoritativeServerState.lockedRecords,
+              lockedFileIds: authoritativeServerState.lockedFileIds,
+            })
+          : normalizeLockState(undefined);
+
+        let lockResolution = extractLocksFromManifestPayload(scriptJson, previousLocks);
+
+        // Deployed older Apps Script `listNqasFiles` omits top-level lock fields;
+        // recover directly from `_NQAS_2026_DRIVE_MANIFEST.json` via `getNqasFile` when needed.
+        const manifestIdToRead =
+          (scriptJson.manifestFileId && scriptJson.manifestFileId.length > 5
+            ? scriptJson.manifestFileId
+            : preferredManifestId && preferredManifestId.length > 5
+            ? preferredManifestId
+            : currentManifestFileId) || '';
+
+        if (!lockResolution.hasAuthoritativeLocks && manifestIdToRead) {
+          try {
+            const manifestRes = await fetch(
+              `${HARDCODED_APPS_SCRIPT_URL}?action=getNqasFile&fileId=${encodeURIComponent(
+                manifestIdToRead
+              )}&_t=${Date.now()}`,
+              {
+                method: 'GET',
+                redirect: 'follow',
+                cache: 'no-store',
+              }
+            );
+            if (manifestRes.ok) {
+              const manifestFileJson = (await manifestRes.json()) as {
+                ok?: boolean;
+                trashed?: boolean;
+                base64Data?: string;
+                dataUrl?: string;
+              };
+              if (manifestFileJson.ok && !manifestFileJson.trashed) {
+                const decoded = decodeBase64Utf8Json(
+                  manifestFileJson.base64Data || manifestFileJson.dataUrl || ''
+                );
+                if (decoded) {
+                  const recovered = extractLocksFromManifestPayload(
+                    decoded as ManifestLockPayloadLike,
+                    lockResolution.locks
+                  );
+                  if (recovered.hasAuthoritativeLocks) {
+                    lockResolution = recovered;
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore fallback manifest read errors
+          }
+        }
+
+        if (activeMutations > 0 || inFlightManifestSync || pendingManifestSync) {
+          return;
+        }
+
         authoritativeServerState = {
           version: 1,
           updatedAt: scriptJson.updatedAt || new Date().toISOString(),
@@ -207,9 +282,9 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
           deletedFileIds: scriptJson.deletedFileIds || [],
           pointNotes: scriptJson.pointNotes || {},
           recordsMeta: scriptJson.recordsMeta || {},
-          lockedPoints: scriptJson.lockedPoints || {},
-          lockedRecords: scriptJson.lockedRecords || {},
-          lockedFileIds: scriptJson.lockedFileIds || {},
+          lockedPoints: lockResolution.locks.lockedPoints,
+          lockedRecords: lockResolution.locks.lockedRecords,
+          lockedFileIds: lockResolution.locks.lockedFileIds,
         };
         hasHydratedFromDrive = true;
         pruneMemoryCacheToActiveFiles();
@@ -236,6 +311,7 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
     if (!res.ok) return;
     const text = await res.text();
     const parsed = JSON.parse(text) as Partial<DriveManifestState>;
+    const fallbackLocks = extractLocksFromManifestPayload(parsed);
     authoritativeServerState = {
       version: 1,
       updatedAt: parsed.updatedAt || new Date().toISOString(),
@@ -243,9 +319,9 @@ async function hydrateFromRemoteGoogleDriveOnce(preferredManifestId?: string): P
       deletedFileIds: parsed.deletedFileIds || [],
       pointNotes: parsed.pointNotes || {},
       recordsMeta: parsed.recordsMeta || {},
-      lockedPoints: parsed.lockedPoints || {},
-      lockedRecords: parsed.lockedRecords || {},
-      lockedFileIds: parsed.lockedFileIds || {},
+      lockedPoints: fallbackLocks.locks.lockedPoints,
+      lockedRecords: fallbackLocks.locks.lockedRecords,
+      lockedFileIds: fallbackLocks.locks.lockedFileIds,
     };
     hasHydratedFromDrive = true;
     pruneMemoryCacheToActiveFiles();

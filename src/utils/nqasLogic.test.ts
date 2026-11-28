@@ -498,3 +498,77 @@ test('normalizeSelectedFiles snapshots selected files independently before input
   assert.equal(nextDriveSyncStatus(0, true), 'saved');
   assert.equal(nextDriveSyncStatus(0, false), 'error');
 });
+
+test('extractLocksFromManifestPayload, embedLocksIntoRecordsMeta, and decodeBase64Utf8Json persist locks across refreshes even when listNqasFiles omits top-level lock keys', async () => {
+  const {
+    LOCK_META_KEY,
+    decodeBase64Utf8Json,
+    embedLocksIntoRecordsMeta,
+    extractLocksFromManifestPayload,
+  } = await import('./nqasLogic');
+
+  const initialMeta = {
+    'ME A4.1': { department: 'NVBDCP', fileNo: 'F-01', year: '2026' },
+  };
+  const activeLocks = {
+    lockedPoints: { 'ME_A4.1_1': true, 'ME_D8.1_2': true },
+    lockedRecords: { 'ME A4.1': true },
+    lockedFileIds: { drive_file_99: true },
+  };
+
+  // Embedding locks preserves existing Misal Cover metadata
+  const embeddedMeta = embedLocksIntoRecordsMeta(initialMeta, activeLocks);
+  assert.deepEqual(embeddedMeta['ME A4.1'], initialMeta['ME A4.1']);
+  assert.deepEqual(embeddedMeta[LOCK_META_KEY], activeLocks);
+
+  // Legacy listNqasFiles omits top-level lock keys, but keeps recordsMeta
+  const legacyListResponse = {
+    filesByPoint: {},
+    recordsMeta: embeddedMeta,
+  };
+  const fromLegacy = extractLocksFromManifestPayload(legacyListResponse);
+  assert.equal(fromLegacy.hasAuthoritativeLocks, true);
+  assert.deepEqual(fromLegacy.locks, activeLocks);
+
+  // When all locks are unlocked and saved, empty embedded/top-level state persists cleanly
+  const clearedMeta = embedLocksIntoRecordsMeta(initialMeta, {
+    lockedPoints: {},
+    lockedRecords: {},
+    lockedFileIds: {},
+  });
+  const afterUnlock = extractLocksFromManifestPayload(
+    { recordsMeta: clearedMeta },
+    activeLocks
+  );
+  assert.equal(afterUnlock.hasAuthoritativeLocks, true);
+  assert.deepEqual(afterUnlock.locks, {
+    lockedPoints: {},
+    lockedRecords: {},
+    lockedFileIds: {},
+  });
+
+  // When a response has neither top-level nor embedded lock info, fallbackLocks are preserved
+  const missingLockInfo = extractLocksFromManifestPayload(
+    { recordsMeta: initialMeta },
+    activeLocks
+  );
+  assert.equal(missingLockInfo.hasAuthoritativeLocks, false);
+  assert.deepEqual(missingLockInfo.locks, activeLocks);
+
+  // Recovering pre-existing top-level locks via getNqasFile base64 JSON (with Marathi UTF-8 text)
+  const manifestJson = JSON.stringify({
+    version: 1,
+    pointNotes: { 'ME_A4.1_1': 'प्राथमिक आरोग्य केंद्र भादा तपासणी पूर्ण' },
+    lockedPoints: { 'ME_D8.1_2': true },
+    lockedRecords: {},
+    lockedFileIds: {},
+    recordsMeta: {},
+  });
+  const base64 = Buffer.from(manifestJson, 'utf-8').toString('base64');
+  const decoded = decodeBase64Utf8Json(base64);
+  assert.ok(decoded);
+  const recovered = extractLocksFromManifestPayload(decoded);
+  assert.equal(recovered.hasAuthoritativeLocks, true);
+  assert.deepEqual(recovered.locks.lockedPoints, { 'ME_D8.1_2': true });
+});
+

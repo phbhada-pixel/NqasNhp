@@ -251,6 +251,8 @@ export function buildChartDataFromStats(stats: NqasProgressStats): NqasChartData
   return { pieData, areaBarData };
 }
 
+export const LOCK_META_KEY = '__NQAS_LOCKS_V1__';
+
 export interface DriveLockState {
   lockedPoints: Record<string, boolean>;
   lockedRecords: Record<string, boolean>;
@@ -267,7 +269,7 @@ export const EMPTY_LOCK_STATE: DriveLockState = {
 
 export const SAFE_DELETE_CONFIRM_WORD = 'DELETE';
 
-function cleanBooleanMap(raw?: Record<string, boolean> | null): Record<string, boolean> {
+function cleanBooleanMap(raw?: Record<string, unknown> | null): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (!raw || typeof raw !== 'object') return out;
   for (const key of Object.keys(raw)) {
@@ -284,6 +286,101 @@ export function normalizeLockState(input?: Partial<DriveLockState> | null): Driv
     lockedRecords: cleanBooleanMap(input?.lockedRecords),
     lockedFileIds: cleanBooleanMap(input?.lockedFileIds),
   };
+}
+
+export interface ManifestLockPayloadLike {
+  lockedPoints?: Record<string, boolean>;
+  lockedRecords?: Record<string, boolean>;
+  lockedFileIds?: Record<string, boolean>;
+  recordsMeta?: Record<string, unknown>;
+}
+
+export function hasExplicitTopLevelLocks(
+  payload?: ManifestLockPayloadLike | null
+): boolean {
+  if (!payload || typeof payload !== 'object') return false;
+  return (
+    payload.lockedPoints !== undefined ||
+    payload.lockedRecords !== undefined ||
+    payload.lockedFileIds !== undefined
+  );
+}
+
+export function hasEmbeddedLocksInRecordsMeta(
+  recordsMeta?: Record<string, unknown> | null
+): boolean {
+  if (!recordsMeta || typeof recordsMeta !== 'object') return false;
+  const embedded = recordsMeta[LOCK_META_KEY];
+  return Boolean(embedded && typeof embedded === 'object');
+}
+
+export function extractLocksFromManifestPayload(
+  payload?: ManifestLockPayloadLike | null,
+  fallbackLocks?: Partial<DriveLockState> | null
+): { locks: DriveLockState; hasAuthoritativeLocks: boolean } {
+  const hasTop = hasExplicitTopLevelLocks(payload);
+  const hasEmbedded = hasEmbeddedLocksInRecordsMeta(payload?.recordsMeta);
+
+  if (hasTop) {
+    return {
+      locks: normalizeLockState({
+        lockedPoints: payload?.lockedPoints,
+        lockedRecords: payload?.lockedRecords,
+        lockedFileIds: payload?.lockedFileIds,
+      }),
+      hasAuthoritativeLocks: true,
+    };
+  }
+
+  if (hasEmbedded) {
+    const embedded = payload?.recordsMeta?.[LOCK_META_KEY] as Partial<DriveLockState>;
+    return {
+      locks: normalizeLockState(embedded),
+      hasAuthoritativeLocks: true,
+    };
+  }
+
+  return {
+    locks: normalizeLockState(fallbackLocks),
+    hasAuthoritativeLocks: false,
+  };
+}
+
+export function embedLocksIntoRecordsMeta<T extends Record<string, unknown>>(
+  recordsMeta: T | null | undefined,
+  locks: Partial<DriveLockState> | null | undefined
+): T & { [LOCK_META_KEY]: DriveLockState } {
+  const cleanLocks = normalizeLockState(locks);
+  return {
+    ...(recordsMeta || ({} as T)),
+    [LOCK_META_KEY]: cleanLocks,
+  };
+}
+
+export function decodeBase64Utf8Json(base64OrDataUrl: string): Record<string, unknown> | null {
+  try {
+    if (!base64OrDataUrl || typeof base64OrDataUrl !== 'string') return null;
+    const cleanBase64 = base64OrDataUrl.includes(',')
+      ? base64OrDataUrl.split(',')[1]
+      : base64OrDataUrl;
+    if (!cleanBase64) return null;
+
+    let jsonText = '';
+    if (typeof Buffer !== 'undefined') {
+      jsonText = Buffer.from(cleanBase64, 'base64').toString('utf-8');
+    } else if (typeof atob === 'function') {
+      const bin = atob(cleanBase64);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      jsonText = new TextDecoder().decode(bytes);
+    } else {
+      return null;
+    }
+
+    const parsed = JSON.parse(jsonText);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function isPointLocked(
