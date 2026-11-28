@@ -91,3 +91,32 @@ test('getRecordProgress and generateGitHubRepoReadme produce valid output', () =
   assert.ok(readme.includes('NQAS 2026'));
   assert.ok(readme.includes('279'));
 });
+
+test('extractDriveFolderId and buildAccountAwareDriveUrl support switching to any other Google Drive account', async () => {
+  const { extractDriveFolderId, buildAccountAwareDriveUrl } = await import(
+    './directDriveService'
+  );
+  assert.equal(
+    extractDriveFolderId('https://drive.google.com/drive/u/2/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz?usp=sharing'),
+    '1AbCdEfGhIjKlMnOpQrStUvWxYz'
+  );
+  assert.equal(
+    extractDriveFolderId('1AbCdEfGhIjKlMnOpQrStUvWxYz'),
+    '1AbCdEfGhIjKlMnOpQrStUvWxYz'
+  );
+  const accountUrl = buildAccountAwareDriveUrl(
+    'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz',
+    'other.account@gmail.com',
+    false
+  );
+  assert.ok(accountUrl.includes('authuser=other.account%40gmail.com'));
+
+  const chooserUrl = buildAccountAwareDriveUrl(
+    'https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz',
+    'other.account@gmail.com',
+    true
+  );
+  assert.ok(chooserUrl.startsWith('https://accounts.google.com/AccountChooser'));
+  assert.ok(chooserUrl.includes('Email=other.account%40gmail.com'));
+});
+

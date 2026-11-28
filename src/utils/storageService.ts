@@ -8,13 +8,26 @@ const RECORDS_META_KEY = 'nqas_2026_records_meta_v1';
 const SEEDED_FLAG_KEY = 'nqas_2026_initial_seed_v1';
 const CLOUD_CONFIG_KEY = 'nqas_2026_cloud_config_v1';
 
+export interface GoogleDriveAccountProfile {
+  id: string;
+  label: string;
+  email: string;
+  folderUrl: string;
+  folderId: string;
+  appsScriptUrl: string;
+}
+
 export interface CloudSyncConfig {
   githubRepoUrl: string;
   githubBranch: string;
   githubToken: string;
+  targetDriveEmail: string;
+  targetDriveLabel: string;
   googleDriveFolderUrl: string;
+  googleDriveFolderId: string;
   googleAppsScriptUrl: string;
   autoUploadToDrive: boolean;
+  savedDriveAccounts: GoogleDriveAccountProfile[];
   lastSyncedAt: string | null;
 }
 
@@ -203,9 +216,22 @@ export function loadCloudConfig(): CloudSyncConfig {
     githubRepoUrl: 'https://github.com/phc-bhada/nqas-2026-misal-cover',
     githubBranch: 'main',
     githubToken: '',
+    targetDriveEmail: '',
+    targetDriveLabel: 'Custom Google Drive (NQAS 2026)',
     googleDriveFolderUrl: 'https://drive.google.com/drive/my-drive',
+    googleDriveFolderId: '',
     googleAppsScriptUrl: '',
     autoUploadToDrive: true,
+    savedDriveAccounts: [
+      {
+        id: 'drive_custom_1',
+        label: 'Primary NQAS 2026 Drive',
+        email: '',
+        folderUrl: 'https://drive.google.com/drive/my-drive',
+        folderId: '',
+        appsScriptUrl: '',
+      },
+    ],
     lastSyncedAt: null,
   };
   try {
@@ -213,7 +239,15 @@ export function loadCloudConfig(): CloudSyncConfig {
     if (!raw) {
       return defaults;
     }
-    return { ...defaults, ...(JSON.parse(raw) as Partial<CloudSyncConfig>) };
+    const parsed = JSON.parse(raw) as Partial<CloudSyncConfig>;
+    return {
+      ...defaults,
+      ...parsed,
+      savedDriveAccounts:
+        parsed.savedDriveAccounts && parsed.savedDriveAccounts.length > 0
+          ? parsed.savedDriveAccounts
+          : defaults.savedDriveAccounts,
+    };
   } catch {
     return defaults;
   }

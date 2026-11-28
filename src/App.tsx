@@ -203,6 +203,8 @@ export default function App() {
         const driveRes = await uploadToGoogleDriveDirect({
           appsScriptUrl: cloudConfig.googleAppsScriptUrl,
           googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
+          googleDriveFolderId: cloudConfig.googleDriveFolderId,
+          targetDriveEmail: cloudConfig.targetDriveEmail,
           fileName: `NQAS2026_${point.recordNo.replace(/\s+/g, '_')}_${point.rrNo}_${f.name}`,
           mimeType,
           dataUrl,
@@ -225,7 +227,7 @@ export default function App() {
         [point.id]: [...(prev[point.id] || []), ...newFiles],
       }));
       setBannerNotice(
-        `Uploaded ${newFiles.length} file(s) for ${point.recordNo} · ${point.rrNo} (Year 2026). Tap "Drive" to save or preview directly in Google Drive.`
+        `Uploaded ${newFiles.length} file(s) for ${point.recordNo} · ${point.rrNo} (Year 2026). Tap "Drive" to save or preview directly in your selected Google Drive.`
       );
     }
   };
@@ -271,6 +273,8 @@ export default function App() {
       point,
       appsScriptUrl: cloudConfig.googleAppsScriptUrl,
       googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
+      googleDriveFolderId: cloudConfig.googleDriveFolderId,
+      targetDriveEmail: cloudConfig.targetDriveEmail,
       useNativeShareIfAvailable: true,
     });
 
@@ -302,6 +306,8 @@ export default function App() {
         const res = await uploadToGoogleDriveDirect({
           appsScriptUrl: cloudConfig.googleAppsScriptUrl,
           googleDriveFolderUrl: cloudConfig.googleDriveFolderUrl,
+          googleDriveFolderId: cloudConfig.googleDriveFolderId,
+          targetDriveEmail: cloudConfig.targetDriveEmail,
           fileName: `NQAS2026_${pt.recordNo.replace(/\s+/g, '_')}_${pt.rrNo}_${f.name}`,
           mimeType: f.mimeType,
           dataUrl: f.dataUrl,
@@ -320,7 +326,11 @@ export default function App() {
     }
     setFilesByPoint(nextMap);
     setBannerNotice(
-      'All uploaded 2026 PDFs and Photos synced for direct Google Drive storage (No Firebase required).'
+      `All uploaded 2026 PDFs and Photos synced for ${
+        cloudConfig.targetDriveEmail
+          ? `Google Drive (${cloudConfig.targetDriveEmail})`
+          : 'your selected Google Drive'
+      }.`
     );
   };
 
@@ -858,7 +868,11 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <HardDrive className="w-3.5 h-3.5" />
-                      <span>Direct Google Drive Upload (No Firebase)</span>
+                      <span>
+                        {cloudConfig.targetDriveEmail
+                          ? `Drive: ${cloudConfig.targetDriveEmail} (Change)`
+                          : 'Use Other Google Drive (दुसरे Drive जोडा)'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1742,6 +1756,8 @@ export default function App() {
           filesByPoint={filesByPoint}
           appsScriptUrl={cloudConfig.googleAppsScriptUrl}
           googleDriveFolderUrl={cloudConfig.googleDriveFolderUrl}
+          googleDriveFolderId={cloudConfig.googleDriveFolderId}
+          targetDriveEmail={cloudConfig.targetDriveEmail}
           onClose={() => setCombinedModalTarget(null)}
         />
       )}

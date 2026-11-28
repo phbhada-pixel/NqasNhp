@@ -10,6 +10,68 @@ export interface DirectDriveUploadResult {
 }
 
 /**
+ * Extracts a Google Drive Folder ID from a full folder URL (including /u/0/, /u/1/, ?usp=sharing)
+ * or returns the trimmed ID if a raw Folder ID was provided.
+ */
+export function extractDriveFolderId(input: string): string {
+  const trimmed = (input || '').trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (match && match[1]) {
+    return match[1];
+  }
+  const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idParamMatch && idParamMatch[1]) {
+    return idParamMatch[1];
+  }
+  // If it looks like a raw Drive folder ID (no slashes, 15+ chars)
+  if (!trimmed.includes('/') && trimmed.length >= 15) {
+    return trimmed;
+  }
+  return '';
+}
+
+/**
+ * Builds a Google Drive URL that targets a specific Google account (via authuser=<email>
+ * or Google AccountChooser) so users can open or upload to ANY other Google Drive account.
+ */
+export function buildAccountAwareDriveUrl(
+  folderUrl?: string,
+  targetEmail?: string,
+  forceAccountChooser = false
+): string {
+  const folderId = extractDriveFolderId(folderUrl || '');
+  const baseDriveUrl = folderId
+    ? `https://drive.google.com/drive/folders/${folderId}`
+    : folderUrl && folderUrl.startsWith('http')
+    ? folderUrl
+    : 'https://drive.google.com/drive/my-drive';
+
+  const cleanEmail = (targetEmail || '').trim();
+
+  if (forceAccountChooser) {
+    const chooserUrl = new URL('https://accounts.google.com/AccountChooser');
+    if (cleanEmail) {
+      chooserUrl.searchParams.set('Email', cleanEmail);
+    }
+    chooserUrl.searchParams.set('continue', baseDriveUrl);
+    return chooserUrl.toString();
+  }
+
+  if (cleanEmail) {
+    try {
+      const u = new URL(baseDriveUrl);
+      u.searchParams.set('authuser', cleanEmail);
+      return u.toString();
+    } catch {
+      return baseDriveUrl;
+    }
+  }
+
+  return baseDriveUrl;
+}
+
+/**
  * Converts a base64 Data URL into a browser File object for native mobile/desktop sharing or upload.
  */
 export function dataUrlToFile(dataUrl: string, fileName: string, mimeType: string): File {
@@ -26,23 +88,40 @@ export function dataUrlToFile(dataUrl: string, fileName: string, mimeType: strin
 
 /**
  * Direct Google Drive upload via Google Apps Script Web App URL (Zero Firebase / Zero GCP project required).
- * Uses text/plain Content-Type so browsers send a simple POST request without CORS preflight blocks.
+ * Supports targeting ANY Google Drive account or shared folder ID.
  */
 export async function uploadToGoogleDriveDirect(params: {
   appsScriptUrl: string;
   googleDriveFolderUrl?: string;
+  googleDriveFolderId?: string;
+  targetDriveEmail?: string;
   fileName: string;
   mimeType: string;
   dataUrl: string;
   recordNo: string;
   rrNo: string;
 }): Promise<DirectDriveUploadResult> {
-  const { appsScriptUrl, googleDriveFolderUrl, fileName, mimeType, dataUrl, recordNo, rrNo } =
-    params;
+  const {
+    appsScriptUrl,
+    googleDriveFolderUrl,
+    googleDriveFolderId,
+    targetDriveEmail,
+    fileName,
+    mimeType,
+    dataUrl,
+    recordNo,
+    rrNo,
+  } = params;
 
   const trimmedScriptUrl = (appsScriptUrl || '').trim();
+  const resolvedFolderId =
+    (googleDriveFolderId || '').trim() || extractDriveFolderId(googleDriveFolderUrl || '');
+  const accountDriveUrl = buildAccountAwareDriveUrl(
+    googleDriveFolderUrl,
+    targetDriveEmail
+  );
 
-  // 1. If user configured a Google Apps Script Web App URL, post directly to their Google Drive
+  // 1. If user configured a Google Apps Script Web App URL (from any Google Drive account), post directly
   if (
     trimmedScriptUrl &&
     trimmedScriptUrl.startsWith('https://script.google.com/macros/s/')
@@ -57,6 +136,8 @@ export async function uploadToGoogleDriveDirect(params: {
         body: JSON.stringify({
           action: 'uploadNqasFile',
           rootFolderName: 'NQAS_2026_PHC_Bhada',
+          targetFolderId: resolvedFolderId,
+          targetDriveEmail: (targetDriveEmail || '').trim(),
           recordNo,
           rrNo,
           fileName,
@@ -67,19 +148,26 @@ export async function uploadToGoogleDriveDirect(params: {
 
       const json = await response.json();
       if (json && json.ok) {
+        const viewUrl =
+          json.viewUrl ||
+          (json.fileId ? `https://drive.google.com/file/d/${json.fileId}/view` : accountDriveUrl);
         return {
           success: true,
           mode: 'apps-script-direct',
           fileId: json.fileId,
-          driveViewUrl:
-            json.viewUrl ||
-            (json.fileId ? `https://drive.google.com/file/d/${json.fileId}/view` : undefined),
+          driveViewUrl: targetDriveEmail
+            ? `${viewUrl}${viewUrl.includes('?') ? '&' : '?'}authuser=${encodeURIComponent(
+                targetDriveEmail.trim()
+              )}`
+            : viewUrl,
           driveDownloadUrl:
             json.downloadUrl ||
             (json.fileId
               ? `https://drive.google.com/uc?export=download&id=${json.fileId}`
               : undefined),
-          message: `Uploaded "${fileName}" directly to Google Drive folder NQAS_2026_PHC_Bhada/${recordNo}.`,
+          message: `Uploaded "${fileName}" directly to ${
+            targetDriveEmail ? `Google Drive (${targetDriveEmail})` : 'configured Google Drive'
+          } · Folder ${recordNo}.`,
         };
       }
     } catch (err) {
@@ -87,29 +175,29 @@ export async function uploadToGoogleDriveDirect(params: {
     }
   }
 
-  // 2. Fallback: Mark synced with the user's configured Google Drive folder URL & trigger direct download/save
-  const cleanFolderUrl =
-    googleDriveFolderUrl && googleDriveFolderUrl.startsWith('http')
-      ? googleDriveFolderUrl
-      : 'https://drive.google.com/drive/my-drive';
-
+  // 2. Fallback: Mark synced with the user's selected Google Drive account & folder URL
   return {
     success: true,
     mode: 'local-drive-package',
-    driveViewUrl: cleanFolderUrl,
-    message: `Prepared "${fileName}" (${recordNo} · ${rrNo}) for direct Google Drive storage (No Firebase required).`,
+    driveViewUrl: accountDriveUrl,
+    message: `Prepared "${fileName}" (${recordNo} · ${rrNo}) for ${
+      targetDriveEmail ? `Google Drive (${targetDriveEmail})` : 'your selected Google Drive'
+    }.`,
   };
 }
 
 /**
- * Triggers native mobile/tablet "Save to Google Drive" share sheet (Android / iOS) when supported,
- * or downloads the file with standardized NQAS 2026 naming for direct Drive folder drop.
+ * Triggers native mobile/tablet "Save to Google Drive" share sheet (Android / iOS) when supported
+ * (allowing the user to pick ANY Google Drive account in the mobile Drive app),
+ * or uploads/downloads directly for the configured Google Drive account.
  */
 export async function shareOrSaveFileToDrive(params: {
   file: EvidenceFile;
   point: NqasReferencePoint;
   appsScriptUrl?: string;
   googleDriveFolderUrl?: string;
+  googleDriveFolderId?: string;
+  targetDriveEmail?: string;
   useNativeShareIfAvailable?: boolean;
 }): Promise<DirectDriveUploadResult> {
   const {
@@ -117,10 +205,16 @@ export async function shareOrSaveFileToDrive(params: {
     point,
     appsScriptUrl = '',
     googleDriveFolderUrl = '',
+    googleDriveFolderId = '',
+    targetDriveEmail = '',
     useNativeShareIfAvailable = false,
   } = params;
 
   const standardizedName = `NQAS2026_${point.recordNo.replace(/\s+/g, '_')}_${point.rrNo}_${file.name}`;
+  const accountDriveUrl = buildAccountAwareDriveUrl(
+    googleDriveFolderUrl,
+    targetDriveEmail
+  );
 
   // If user explicitly clicked native mobile Share to Drive App and browser supports file sharing
   if (useNativeShareIfAvailable && typeof navigator !== 'undefined' && navigator.share) {
@@ -135,12 +229,11 @@ export async function shareOrSaveFileToDrive(params: {
         return {
           success: true,
           mode: 'native-share-drive',
-          driveViewUrl: googleDriveFolderUrl || 'https://drive.google.com/drive/my-drive',
-          message: `Shared "${standardizedName}" to Google Drive app.`,
+          driveViewUrl: accountDriveUrl,
+          message: `Shared "${standardizedName}" to Google Drive app (you can select any Google account in Drive).`,
         };
       }
     } catch (err) {
-      // User cancelled share sheet or unsupported in desktop iframe
       console.warn('Native share skipped or cancelled:', err);
     }
   }
@@ -153,6 +246,8 @@ export async function shareOrSaveFileToDrive(params: {
     return uploadToGoogleDriveDirect({
       appsScriptUrl,
       googleDriveFolderUrl,
+      googleDriveFolderId,
+      targetDriveEmail,
       fileName: standardizedName,
       mimeType: file.mimeType,
       dataUrl: file.dataUrl,
@@ -161,7 +256,7 @@ export async function shareOrSaveFileToDrive(params: {
     });
   }
 
-  // Trigger clean file download with NQAS 2026 standardized filename so user can drop into Google Drive
+  // Trigger clean file download with NQAS 2026 standardized filename so user can drop into their chosen Google Drive
   const a = document.createElement('a');
   a.href = file.dataUrl;
   a.download = standardizedName;
@@ -170,50 +265,76 @@ export async function shareOrSaveFileToDrive(params: {
   return {
     success: true,
     mode: 'local-drive-package',
-    driveViewUrl: googleDriveFolderUrl || 'https://drive.google.com/drive/my-drive',
-    message: `Saved "${standardizedName}" for Google Drive (${point.recordNo} · ${point.rrNo}). Add your Apps Script Web App URL in Drive Settings for 1-click automatic Drive upload without Firebase.`,
+    driveViewUrl: accountDriveUrl,
+    message: `Saved "${standardizedName}" for ${
+      targetDriveEmail ? `Google Drive (${targetDriveEmail})` : 'your selected Google Drive'
+    }. Click "Switch / Connect Other Google Drive" to change Drive account or folder anytime.`,
   };
 }
 
 /**
- * Returns the ready-to-paste Google Apps Script (Code.gs) that enables 100% direct Google Drive
- * upload, folder creation, preview link generation, and download WITHOUT any Firebase or GCP project.
+ * Returns the ready-to-paste Google Apps Script (Code.gs) that works with ANY Google Drive account
+ * and any specific Google Drive Folder ID without Firebase.
  */
-export function getDirectGoogleDriveAppsScriptCode(): string {
+export function getDirectGoogleDriveAppsScriptCode(
+  customFolderId?: string,
+  customEmail?: string
+): string {
+  const defaultFolderIdLiteral = (customFolderId || '').trim();
+  const cleanEmail = (customEmail || '').trim();
+  const accountComment = cleanEmail
+    ? `Target Google Account: ${cleanEmail}`
+    : 'Works with ANY Google Drive / Gmail Account you choose!';
+
   return `// ============================================================================
-// NQAS 2026 PHC BHADA — DIRECT GOOGLE DRIVE UPLOAD BRIDGE (NO FIREBASE NEEDED)
+// NQAS 2026 PHC BHADA — DIRECT GOOGLE DRIVE UPLOAD BRIDGE (ANY GOOGLE ACCOUNT)
+// ${accountComment}
 // ============================================================================
-// How to deploy (Takes 30 seconds in your Gmail account phbhada@gmail.com):
-// 1. Open https://script.google.com and click "New Project".
-// 2. Paste this entire code into Code.gs and click Save.
+// How to connect ANY Google Drive account (Takes 30 seconds, NO Firebase needed):
+// 1. Open https://accounts.google.com/AccountChooser?continue=https://script.google.com
+//    and sign in with the Google account whose Drive you want to use.
+// 2. Click "New Project", paste this entire code into Code.gs, and click Save.
 // 3. Click "Deploy" -> "New deployment" -> Select type: "Web app".
-// 4. Set "Execute as": "Me" and "Who has access": "Anyone".
-// 5. Click "Deploy", copy the Web App URL (https://script.google.com/macros/s/.../exec),
-//    and paste it into the NQAS 2026 app's "Direct Google Drive Bridge URL" field!
+// 4. Set "Execute as": "Me" (your chosen Google Drive account)
+//    and "Who has access": "Anyone".
+// 5. Copy the Web App URL (https://script.google.com/macros/s/.../exec)
+//    and paste it into the NQAS 2026 app's "Direct Google Drive Web App URL" box!
+
+var DEFAULT_TARGET_FOLDER_ID = "${defaultFolderIdLiteral}";
 
 function doPost(e) {
   try {
     var payload = JSON.parse(e.postData.contents);
     var rootName = payload.rootFolderName || "NQAS_2026_PHC_Bhada";
+    var targetFolderId = payload.targetFolderId || DEFAULT_TARGET_FOLDER_ID || "";
     var recordNo = payload.recordNo || "General";
     var fileName = payload.fileName || ("NQAS_2026_" + new Date().getTime() + ".pdf");
     var mimeType = payload.mimeType || "application/pdf";
     var base64Data = payload.base64Data;
 
-    // 1. Get or create root folder "NQAS_2026_PHC_Bhada" in Google Drive
-    var rootFolders = DriveApp.getFoldersByName(rootName);
-    var rootFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(rootName);
+    // 1. Use specific Google Drive Folder ID if provided, otherwise create/find root folder
+    var rootFolder;
+    if (targetFolderId && targetFolderId.length > 10) {
+      try {
+        rootFolder = DriveApp.getFolderById(targetFolderId);
+      } catch (folderErr) {
+        var rootFoldersFallback = DriveApp.getFoldersByName(rootName);
+        rootFolder = rootFoldersFallback.hasNext() ? rootFoldersFallback.next() : DriveApp.createFolder(rootName);
+      }
+    } else {
+      var rootFolders = DriveApp.getFoldersByName(rootName);
+      rootFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(rootName);
+    }
 
-    // 2. Get or create record subfolder (e.g. "ME A4.1")
+    // 2. Get or create record subfolder (e.g. "ME A4.1") inside that Google Drive folder
     var subFolders = rootFolder.getFoldersByName(recordNo);
     var recordFolder = subFolders.hasNext() ? subFolders.next() : rootFolder.createFolder(recordNo);
 
-    // 3. Decode base64 file and save directly in Google Drive
+    // 3. Decode base64 file and save directly in the chosen Google Drive
     var decoded = Utilities.base64Decode(base64Data);
     var blob = Utilities.newBlob(decoded, mimeType, fileName);
     var driveFile = recordFolder.createFile(blob);
 
-    // Optional: make viewable via link for NQAS assessors
     driveFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 
     var fileId = driveFile.getId();

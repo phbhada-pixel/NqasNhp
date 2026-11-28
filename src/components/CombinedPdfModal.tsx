@@ -12,7 +12,10 @@ import {
 } from 'lucide-react';
 import { EvidenceFile, NqasMisalRecord } from '../data/nqasData';
 import { buildCombinedPdfForRecord } from '../utils/pdfMerger';
-import { uploadToGoogleDriveDirect } from '../utils/directDriveService';
+import {
+  buildAccountAwareDriveUrl,
+  uploadToGoogleDriveDirect,
+} from '../utils/directDriveService';
 
 interface CombinedPdfModalProps {
   record: NqasMisalRecord | null;
@@ -20,6 +23,8 @@ interface CombinedPdfModalProps {
   filesByPoint: Record<string, EvidenceFile[]>;
   appsScriptUrl?: string;
   googleDriveFolderUrl?: string;
+  googleDriveFolderId?: string;
+  targetDriveEmail?: string;
   onClose: () => void;
 }
 
@@ -29,6 +34,8 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   filesByPoint,
   appsScriptUrl = '',
   googleDriveFolderUrl = 'https://drive.google.com/drive/my-drive',
+  googleDriveFolderId = '',
+  targetDriveEmail = '',
   onClose,
 }) => {
   const [loading, setLoading] = useState(false);
@@ -97,6 +104,10 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
   const handleSaveCombinedToDrive = async () => {
     if (!pdfBytes || !pdfUrl) return;
     setIsUploadingDrive(true);
+    const accountDriveUrl = buildAccountAwareDriveUrl(
+      googleDriveFolderUrl,
+      targetDriveEmail
+    );
     try {
       // 1. Convert Uint8Array to base64 dataUrl
       let binary = '';
@@ -106,7 +117,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       }
       const base64DataUrl = `data:application/pdf;base64,${btoa(binary)}`;
 
-      // 2. If Apps Script Direct Drive Bridge is configured, upload straight to Drive
+      // 2. If Apps Script Direct Drive Bridge is configured, upload straight to the chosen Google Drive
       if (
         appsScriptUrl &&
         appsScriptUrl.trim().startsWith('https://script.google.com/macros/s/')
@@ -114,6 +125,8 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
         const res = await uploadToGoogleDriveDirect({
           appsScriptUrl,
           googleDriveFolderUrl,
+          googleDriveFolderId,
+          targetDriveEmail,
           fileName: downloadFileName,
           mimeType: 'application/pdf',
           dataUrl: base64DataUrl,
@@ -122,7 +135,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
         });
         setDriveStatus({
           message: res.message,
-          viewUrl: res.driveViewUrl || googleDriveFolderUrl,
+          viewUrl: res.driveViewUrl || accountDriveUrl,
         });
         return;
       }
@@ -141,7 +154,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
             });
             setDriveStatus({
               message: `Shared "${downloadFileName}" directly to Google Drive App.`,
-              viewUrl: googleDriveFolderUrl,
+              viewUrl: accountDriveUrl,
             });
             return;
           }
@@ -150,14 +163,16 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
         }
       }
 
-      // 4. Download merged PDF & provide direct Google Drive folder open button
+      // 4. Download merged PDF & provide direct Google Drive folder open button for their chosen account
       const a = document.createElement('a');
       a.href = pdfUrl;
       a.download = downloadFileName;
       a.click();
       setDriveStatus({
-        message: `Downloaded "${downloadFileName}" ready for Google Drive folder (${record.recordNo}).`,
-        viewUrl: googleDriveFolderUrl || 'https://drive.google.com/drive/my-drive',
+        message: `Downloaded "${downloadFileName}" ready for ${
+          targetDriveEmail ? `Google Drive (${targetDriveEmail})` : 'your selected Google Drive'
+        } (${record.recordNo}).`,
+        viewUrl: accountDriveUrl,
       });
     } finally {
       setIsUploadingDrive(false);
