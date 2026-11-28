@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="mr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NQAS 2026 Misal Cover & Evidence Manager - PHC Bhada</title>
+    <meta name="description" content="National Quality Assurance Standards (NQAS 2026) Misal Cover and evidence management portal for Primary Health Centre Bhada with per-point PDF/photo upload, combined PDF generator, and pending point tracker." />
+    <meta property="og:title" content="NQAS 2026 Misal Cover & Evidence Manager - PHC Bhada" />
+    <meta property="og:description" content="National Quality Assurance Standards (NQAS 2026) Misal Cover and evidence management portal for Primary Health Centre Bhada with per-point PDF/photo upload, combined PDF generator, and pending point tracker." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;600;700&family=Public+Sans:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="./assets/index-Be-OhV3l.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DXzCTI1c.css">
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased selection:bg-blue-600 selection:text-white">
+    <div id="root"></div>
+    <script>
+      (function () {
+        var isRawMainTsx = !!document.querySelector('script[src*="src/main.tsx"]');
+        var isGitHubPages =
+          window.location.hostname.indexOf('github.io') !== -1 ||
+          window.location.search.indexOf('ghpages=1') !== -1;
+
+        if (!isRawMainTsx || !isGitHubPages) {
+          return;
+        }
+
+        function loadScript(src) {
+          return new Promise(function (resolve, reject) {
+            var s = document.createElement('script');
+            s.src = src;
+            s.onload = resolve;
+            s.onerror = reject;
+            document.head.appendChild(s);
+          });
+        }
+
+        function injectPrintAndFallbackStyles() {
+          var style = document.createElement('style');
+          style.textContent =
+            'body { font-family: "Public Sans", "Noto Sans Devanagari", sans-serif; }' +
+            'h1, h2, h3, .font-heading { font-family: "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif; }' +
+            '.font-mono { font-family: "IBM Plex Mono", monospace; }' +
+            '.font-marathi { font-family: "Noto Sans Devanagari", "Public Sans", sans-serif; }' +
+            '.print-only { display: none; }' +
+            '@media print { @page { size: A4 portrait; margin: 10mm; } body { background: #ffffff !important; color: #000000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; } .no-print { display: none !important; } .print-only { display: block !important; } .misal-print-sheet { box-shadow: none !important; border: 2px solid #000000 !important; margin: 0 !important; width: 100% !important; max-width: 100% !important; page-break-inside: avoid; } }';
+          document.head.appendChild(style);
+        }
+
+        function resolveModuleKey(fromDir, spec) {
+          var parts = fromDir.split('/').concat(spec.replace(/\.(tsx|ts|js)$/, '').split('/'));
+          var stack = [];
+          for (var i = 0; i < parts.length; i++) {
+            var p = parts[i];
+            if (!p || p === '.') continue;
+            if (p === '..') stack.pop();
+            else stack.push(p);
+          }
+          return stack.join('/');
+        }
+
+        async function bootFromRawSourceFiles() {
+          window.__NQAS_RAW_BRANCH_MODE__ = true;
+          injectPrintAndFallbackStyles();
+
+          await Promise.all([
+            loadScript('https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4'),
+            loadScript('https://cdn.jsdelivr.net/npm/typescript@5.8.2/lib/typescript.js')
+          ]);
+
+          var externalMap = {
+            'react': 'https://esm.sh/react@19.0.1',
+            'react-dom': 'https://esm.sh/react-dom@19.0.1?deps=react@19.0.1',
+            'react-dom/client': 'https://esm.sh/react-dom@19.0.1/client?deps=react@19.0.1',
+            'lucide-react': 'https://esm.sh/lucide-react@0.546.0?deps=react@19.0.1',
+            'recharts': 'https://esm.sh/recharts@2.15.1?deps=react@19.0.1,react-dom@19.0.1',
+            'pdf-lib': 'https://esm.sh/pdf-lib@1.17.1'
+          };
+
+          var moduleList = [
+            { key: 'src/data/nqasToolkitMarathiData', path: './src/data/nqasToolkitMarathiData.ts', dir: 'src/data' },
+            { key: 'src/data/nqasData', path: './src/data/nqasData.ts', dir: 'src/data' },
+            { key: 'src/utils/nqasLogic', path: './src/utils/nqasLogic.ts', dir: 'src/utils' },
+            { key: 'src/utils/directDriveService', path: './src/utils/directDriveService.ts', dir: 'src/utils' },
+            { key: 'src/utils/storageService', path: './src/utils/storageService.ts', dir: 'src/utils' },
+            { key: 'src/utils/pdfMerger', path: './src/utils/pdfMerger.ts', dir: 'src/utils' },
+            { key: 'src/components/FilePreviewModal', path: './src/components/FilePreviewModal.tsx', dir: 'src/components' },
+            { key: 'src/components/CombinedPdfModal', path: './src/components/CombinedPdfModal.tsx', dir: 'src/components' },
+            { key: 'src/components/CloudGitHubModal', path: './src/components/CloudGitHubModal.tsx', dir: 'src/components' },
+            { key: 'src/components/MisalCoverSheet2026', path: './src/components/MisalCoverSheet2026.tsx', dir: 'src/components' },
+            { key: 'src/components/NqasAnalyticsSection', path: './src/components/NqasAnalyticsSection.tsx', dir: 'src/components' },
+            { key: 'src/App', path: './src/App.tsx', dir: 'src' },
+            { key: 'src/main', path: './src/main.tsx', dir: 'src' }
+          ];
+
+          var rawSources = await Promise.all(
+            moduleList.map(function (m) {
+              return fetch(m.path).then(function (r) {
+                if (!r.ok) throw new Error('Failed to load ' + m.path);
+                return r.text();
+              });
+            })
+          );
+
+          var blobUrls = {};
+          for (var i = 0; i < moduleList.length; i++) {
+            var mod = moduleList[i];
+            var srcText = rawSources[i];
+            if (mod.key === 'src/main') {
+              srcText = "import React from 'react';\n" + srcText.replace(/import\s+['"]\.\/index\.css['"];?/g, '');
+            }
+            var transpiled = window.ts.transpileModule(srcText, {
+              compilerOptions: {
+                module: window.ts.ModuleKind.ESNext,
+                target: window.ts.ScriptTarget.ES2022,
+                jsx: window.ts.JsxEmit.React
+              }
+            }).outputText;
+
+            var rewritten = transpiled.replace(
+              /(from\s+['"])([^'"]+)(['"])/g,
+              function (_full, prefix, spec, suffix) {
+                if (externalMap[spec]) {
+                  return prefix + externalMap[spec] + suffix;
+                }
+                if (spec.indexOf('.') === 0) {
+                  var targetKey = resolveModuleKey(mod.dir, spec);
+                  if (blobUrls[targetKey]) {
+                    return prefix + blobUrls[targetKey] + suffix;
+                  }
+                }
+                return prefix + spec + suffix;
+              }
+            );
+
+            blobUrls[mod.key] = URL.createObjectURL(
+              new Blob([rewritten], { type: 'application/javascript' })
+            );
+          }
+
+          var entryScript = document.createElement('script');
+          entryScript.type = 'module';
+          entryScript.src = blobUrls['src/main'];
+          document.body.appendChild(entryScript);
+        }
+
+        async function bootstrapGitHubPages() {
+          if (window.__NQAS_GH_BUNDLE_LOADED__) return;
+          window.__NQAS_GH_BUNDLE_LOADED__ = true;
+          try {
+            var res = await fetch('./gh-bundle/app.js', { method: 'HEAD' });
+            var contentType = (res.headers && res.headers.get('content-type')) || '';
+            if (res.ok && contentType.indexOf('text/html') === -1) {
+              var link = document.createElement('link');
+              link.rel = 'stylesheet';
+              link.href = './gh-bundle/app.css';
+              document.head.appendChild(link);
+
+              var s = document.createElement('script');
+              s.type = 'module';
+              s.src = './gh-bundle/app.js';
+              document.body.appendChild(s);
+              return;
+            }
+          } catch (_err) {
+            // Fall through to raw source compilation
+          }
+          await bootFromRawSourceFiles();
+        }
+
+        bootstrapGitHubPages();
+      })();
+    </script>
+  </body>
+</html>
