@@ -2350,8 +2350,8 @@ export default function App() {
           {/* TAB 3: OFFICIAL 2026 MISAL COVER SHEET */}
           {activeTab === 'misal-cover' && (
             <div className="space-y-4">
-              <div className="no-print bg-white border-2 border-slate-300 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
+              <div className="no-print bg-white border-2 border-slate-300 rounded-lg p-4 max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-3 w-full lg:w-auto min-w-0">
                   <label
                     htmlFor="misal-record-picker"
                     className="text-base font-extrabold text-slate-900"
@@ -2362,7 +2362,7 @@ export default function App() {
                     id="misal-record-picker"
                     value={activeCoverRecord.recordNo}
                     onChange={(e) => handleSelectRecordCascade(e.target.value)}
-                    className="px-3.5 py-2.5 text-base font-mono font-extrabold text-slate-950 bg-slate-50 border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700 max-w-full"
+                    className="px-3.5 py-2.5 text-sm md:text-base font-mono font-extrabold text-slate-950 bg-slate-50 border-2 border-slate-400 rounded-md focus:outline-none focus:border-blue-700 w-full sm:w-auto max-w-full min-w-0"
                   >
                     {records.map((r) => {
                       const p = getRecordProgress(r, filesByPoint, pointNotes);

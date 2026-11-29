@@ -147,7 +147,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
       aria-modal="true"
       aria-labelledby="combined-pdf-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-7xl h-[92vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="no-print flex flex-wrap items-center justify-between gap-3 px-4 md:px-6 py-3.5 border-b border-slate-200 bg-slate-50">
           <div className="min-w-0">
@@ -197,7 +197,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
         {/* Modal Body: Left Included Evidence Index + Right Multi-Page Unified PDF Document Preview */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           {/* Left Panel: Sequence of merged pages */}
-          <div className="no-print hidden lg:block lg:col-span-4 border-r border-slate-200 bg-slate-50/60 p-4 overflow-y-auto space-y-4">
+          <div className="no-print hidden lg:block lg:col-span-3 border-r border-slate-200 bg-slate-50/60 p-4 overflow-y-auto space-y-4">
             <div>
               <h3 className="text-xs font-bold text-slate-900">
                 Page 1 · Official 2026 Misal Cover Sheet
@@ -268,7 +268,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
           </div>
 
           {/* Right Panel: Unified Multi-Page Continuous Document Renderer */}
-          <div className="lg:col-span-8 bg-slate-200/80 overflow-y-auto p-3 md:p-6 space-y-6">
+          <div className="lg:col-span-9 bg-slate-200/80 overflow-y-auto p-3 md:p-6 space-y-6">
             {loading && (
               <div className="no-print flex items-center gap-2 px-4 py-2 bg-blue-50 border border-blue-200 rounded text-xs text-blue-900">
                 <Layers className="w-4 h-4 animate-spin text-blue-700" />
@@ -281,7 +281,7 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
             {/* PAGE 1: Official 2026 Misal Cover Sheet */}
             <div
               id="merged-page-1"
-              className="misal-print-sheet bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-3xl mx-auto space-y-3 text-slate-900"
+              className="misal-print-sheet bg-white border border-slate-300 shadow-xs rounded p-4 md:p-6 max-w-5xl mx-auto space-y-3 text-slate-900"
             >
               <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 pb-2 border-b border-slate-200">
                 <span>COMBINED PDF DOCUMENT — PAGE 1 OF {totalCombinedPages}</span>
@@ -350,16 +350,22 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                 <table className="w-full border-collapse border-2 border-slate-800 text-xs">
                   <thead>
                     <tr className="bg-slate-50 text-blue-950 font-bold border-b-2 border-slate-800">
-                      <th className="border-r-2 border-slate-800 py-1.5 px-2 w-14 text-center">
+                      <th className="border-r-2 border-slate-800 py-1.5 px-2 w-12 text-center">
                         Sr No
                       </th>
-                      <th className="border-r-2 border-slate-800 py-1.5 px-3 text-left">
+                      <th className="border-r-2 border-slate-800 py-1.5 px-2.5 text-left">
                         Discription of Referance विवरण
                       </th>
-                      <th className="border-r-2 border-slate-800 py-1.5 px-2 w-24 text-center">
+                      <th className="border-r-2 border-slate-800 py-1.5 px-2 w-20 text-center">
                         No क्रमांक
                       </th>
-                      <th className="py-1.5 px-2 w-28 text-center">स्थिती (Status)</th>
+                      <th className="border-r-2 border-slate-800 py-1.5 px-2.5 text-left">
+                        तपासणीचा मुद्दा
+                      </th>
+                      <th className="border-r-2 border-slate-800 py-1.5 px-2.5 text-left">
+                        घ्यायची माहिती / पुरावा
+                      </th>
+                      <th className="py-1.5 px-2 w-24 text-center">स्थिती (Status)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y-2 divide-slate-800">
@@ -367,26 +373,30 @@ export const CombinedPdfModal: React.FC<CombinedPdfModalProps> = ({
                       const count = (filesByPoint[pt.id] || []).length;
                       return (
                         <tr key={pt.id}>
-                          <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums">
+                          <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums align-top">
                             {pt.srNo}
                           </td>
-                          <td className="border-r-2 border-slate-800 py-2 px-3 font-semibold space-y-1">
-                            <div className="text-slate-950">{pt.description}</div>
-                            {pt.marathiCheckpoint && (
-                              <div className="text-[11px] font-semibold text-blue-950 font-marathi">
-                                तपासणी मुद्दा: {pt.marathiCheckpoint}
-                              </div>
-                            )}
-                            {pt.marathiMeansOfVerification && (
-                              <div className="text-[11px] font-medium text-emerald-900 font-marathi">
-                                घ्यायची माहिती / पुरावा: {pt.marathiMeansOfVerification}
+                          <td className="border-r-2 border-slate-800 py-2 px-2.5 font-semibold text-slate-950 align-top">
+                            {pt.description}
+                          </td>
+                          <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums align-top">
+                            <div>{pt.rrNo}</div>
+                            <div className="text-[10px] font-semibold text-slate-600 mt-0.5">
+                              {pt.assessmentMethod}
+                            </div>
+                          </td>
+                          <td className="border-r-2 border-slate-800 py-2 px-2.5 font-semibold text-blue-950 font-marathi align-top">
+                            {pt.marathiCheckpoint || pt.description}
+                          </td>
+                          <td className="border-r-2 border-slate-800 py-2 px-2.5 font-medium text-emerald-950 font-marathi align-top space-y-1">
+                            <div>{pt.marathiMeansOfVerification}</div>
+                            {pt.meansOfVerification && (
+                              <div className="text-[10px] font-sans font-semibold text-slate-600">
+                                {pt.meansOfVerification}
                               </div>
                             )}
                           </td>
-                          <td className="border-r-2 border-slate-800 py-2 px-2 text-center font-mono font-bold tabular-nums">
-                            {pt.rrNo}
-                          </td>
-                          <td className="py-2 px-2 text-center font-semibold">
+                          <td className="py-2 px-2 text-center font-semibold align-top">
                             {count > 0 ? (
                               <span className="text-emerald-700">✓ पूर्ण ({count})</span>
                             ) : (

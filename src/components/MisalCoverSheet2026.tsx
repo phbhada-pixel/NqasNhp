@@ -55,7 +55,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
   uploadProgress = null,
 }) => {
   return (
-    <div className="bg-white border border-slate-300 rounded-lg p-4 md:p-8 max-w-5xl mx-auto">
+    <div className="bg-white border border-slate-300 rounded-lg p-4 md:p-8 max-w-7xl mx-auto">
       {/* Action Toolbar (No-Print) */}
       <div className="no-print flex flex-wrap items-center justify-between gap-4 pb-5 mb-5 border-b border-slate-200">
         <div>
@@ -290,14 +290,25 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                   <div>Sr No</div>
                   <div className="text-[11px]">अनु क्र.</div>
                 </th>
-                <th className="border-r-2 border-slate-800 py-2.5 px-3 md:px-4 text-center">
+                <th className="border-r-2 border-slate-800 py-2.5 px-3 text-left min-w-[180px]">
                   Discription of Referance विवरण
                 </th>
-                <th className="border-r-2 border-slate-800 py-2.5 px-2 md:px-3 w-24 md:w-28 text-center">
+                <th className="border-r-2 border-slate-800 py-2.5 px-2 w-24 text-center">
                   No क्रमांक
                 </th>
-                <th className="no-print py-2.5 px-3 w-72 text-left">
-                  Evidence Files (PDF / Camera)
+                <th className="border-r-2 border-slate-800 py-2.5 px-3 text-left min-w-[190px]">
+                  <div>तपासणीचा मुद्दा</div>
+                  <div className="text-[11px] font-semibold text-slate-600">(Checkpoint)</div>
+                </th>
+                <th className="border-r-2 border-slate-800 py-2.5 px-3 text-left min-w-[230px]">
+                  <div>घ्यायची माहिती / पुरावा</div>
+                  <div className="text-[11px] font-semibold text-slate-600">(Means of Verification)</div>
+                </th>
+                <th className="py-2.5 px-3 text-left min-w-[240px] w-72">
+                  <div>स्थिती (Status)</div>
+                  <div className="no-print text-[11px] font-semibold text-slate-600">
+                    पुरावा फाईल्स (PDF / Camera)
+                  </div>
                 </th>
               </tr>
             </thead>
@@ -308,58 +319,69 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                 const ptLocked = Boolean(lockedPoints[pt.id]);
                 return (
                   <tr key={pt.id} className="hover:bg-slate-50/80 transition-colors">
+                    {/* 1. Sr No / अनु क्र. */}
                     <td className="border-r-2 border-slate-800 py-3.5 px-2 text-center font-mono font-extrabold text-base text-slate-950 tabular-nums align-top">
                       {pt.srNo}
                     </td>
-                    <td className="border-r-2 border-slate-800 py-3.5 px-3 md:px-4 text-base font-bold text-slate-950 align-top space-y-2">
-                      <div className="text-slate-950 font-extrabold text-base md:text-lg">{pt.description}</div>
-                      <div className="text-sm md:text-base font-extrabold text-blue-900">
-                        मराठी तपासणी मुद्दा (Checkpoint): {pt.marathiCheckpoint}
+
+                    {/* 2. Discription of Referance विवरण */}
+                    <td className="border-r-2 border-slate-800 py-3.5 px-3 text-sm md:text-base font-extrabold text-slate-950 align-top leading-snug">
+                      {pt.description}
+                    </td>
+
+                    {/* 3. No क्रमांक */}
+                    <td className="border-r-2 border-slate-800 py-3.5 px-2 text-center font-mono font-extrabold text-base text-slate-950 tabular-nums align-top">
+                      <div>{pt.rrNo}</div>
+                      <div className="mt-1 inline-block px-2 py-0.5 text-xs font-mono font-extrabold bg-slate-100 border-2 border-slate-300 rounded text-slate-900">
+                        {pt.assessmentMethod}
                       </div>
-                      <div className="bg-blue-50/80 border-2 border-blue-300 rounded p-2.5 text-sm md:text-base space-y-1">
-                        <div className="font-extrabold text-slate-950">
-                          काय माहिती / कोणता पुरावा घ्यायचा (Means of Verification):
-                        </div>
+                    </td>
+
+                    {/* 4. तपासणीचा मुद्दा (Checkpoint) */}
+                    <td className="border-r-2 border-slate-800 py-3.5 px-3 text-sm md:text-base font-extrabold text-blue-950 align-top leading-relaxed">
+                      {pt.marathiCheckpoint || pt.description}
+                    </td>
+
+                    {/* 5. घ्यायची माहिती / पुरावा (Means of Verification) */}
+                    <td className="border-r-2 border-slate-800 py-3.5 px-3 align-top">
+                      <div className="bg-blue-50/80 border border-blue-300 rounded p-2.5 text-xs md:text-sm space-y-1.5">
                         <div className="text-slate-950 font-bold leading-relaxed">
                           {pt.marathiMeansOfVerification}
                         </div>
                         {pt.meansOfVerification && (
-                          <div className="text-xs md:text-sm font-bold text-slate-700">
+                          <div className="text-xs font-bold text-slate-700">
                             <span>Toolkit MOV:</span> {pt.meansOfVerification}
                           </div>
                         )}
-                        <div className="text-xs md:text-sm font-mono font-extrabold text-blue-900 pt-0.5">
-                          तपासणी पद्धत (Assessment Method): {pt.assessmentMethod} —{' '}
-                          {pt.marathiAssessmentMethod}
+                        <div className="text-xs font-mono font-extrabold text-blue-900 pt-0.5">
+                          तपासणी पद्धत: {pt.assessmentMethod} — {pt.marathiAssessmentMethod}
                         </div>
                       </div>
-                      <div className="no-print mt-1 flex flex-wrap items-center gap-2 text-sm font-extrabold">
-                        {completed ? (
-                          <span className="text-emerald-800">
-                            ✓ पूर्ण (Completed · {ptFiles.length}{' '}
-                            {ptFiles.length === 1 ? 'file' : 'files'})
-                          </span>
-                        ) : (
-                          <span className="text-amber-800">
-                            ○ राहिलेला मुद्दा (Pending Upload)
-                          </span>
-                        )}
-                        {ptLocked && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-extrabold bg-amber-100 text-amber-950 border border-amber-300 rounded">
-                            <Lock className="w-3 h-3" />
-                            <span>मुद्दा लॉक</span>
-                          </span>
-                        )}
-                      </div>
                     </td>
-                    <td className="border-r-2 border-slate-800 py-3.5 px-2 md:px-3 text-center font-mono font-extrabold text-base md:text-lg text-slate-950 tabular-nums align-top">
-                      <div>{pt.rrNo}</div>
-                      <div className="mt-1 inline-block px-2 py-0.5 text-xs md:text-sm font-mono font-extrabold bg-slate-100 border-2 border-slate-300 rounded text-slate-900">
-                        {pt.assessmentMethod}
-                      </div>
-                    </td>
-                    <td className="no-print py-3 px-3 align-top">
+
+                    {/* 6. स्थिती (Status) + Upload Controls (no-print) */}
+                    <td className="py-3.5 px-3 align-top">
                       <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs md:text-sm font-extrabold">
+                          {completed ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-800">
+                              ✓ पूर्ण ({ptFiles.length}{' '}
+                              {ptFiles.length === 1 ? 'file' : 'files'})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800">
+                              ○ राहिलेला (बाकी)
+                            </span>
+                          )}
+                          {ptLocked && (
+                            <span className="no-print inline-flex items-center gap-1 px-2 py-0.5 text-xs font-extrabold bg-amber-100 text-amber-950 border border-amber-300 rounded">
+                              <Lock className="w-3 h-3" />
+                              <span>मुद्दा लॉक</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="no-print space-y-2">
                         {ptLocked ? (
                           <div className="px-2.5 py-1.5 text-xs font-extrabold text-amber-950 bg-amber-50 border border-amber-300 rounded inline-flex items-center gap-1.5">
                             <Lock className="w-3.5 h-3.5" />
@@ -525,6 +547,7 @@ export const MisalCoverSheet2026: React.FC<MisalCoverSheet2026Props> = ({
                             })}
                           </div>
                         )}
+                        </div>
                       </div>
                     </td>
                   </tr>
