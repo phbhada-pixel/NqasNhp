@@ -74,6 +74,7 @@ import { FilePreviewModal } from './components/FilePreviewModal';
 import { NqasAnalyticsSection } from './components/NqasAnalyticsSection';
 import { OverviewDashboard } from './components/OverviewDashboard';
 import { SafeDeleteModal } from './components/SafeDeleteModal';
+import { SmartSearchBox } from './components/SmartSearchBox';
 
 type ActiveTab = 'overview' | 'checklist' | 'pending' | 'misal-cover' | 'original-pdf';
 type DeviceViewMode = 'auto' | 'pc-table' | 'mobile-cards';
@@ -153,11 +154,23 @@ export default function App() {
     getCurrentDriveSyncStatus()
   );
   const [uploadProgress, setUploadProgress] = useState<UploadProgressSnapshot | null>(null);
+  const [smartSearchFocusTrigger, setSmartSearchFocusTrigger] = useState(0);
   const uploadRunIdRef = useRef(0);
 
   useEffect(() => {
     const unsubscribe = subscribeDriveSyncStatus(setDriveSyncStatus);
     return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSmartSearchFocusTrigger((n) => n + 1);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
   }, []);
 
   useEffect(() => {
@@ -797,6 +810,16 @@ export default function App() {
           )}
           <button
             type="button"
+            onClick={() => setSmartSearchFocusTrigger((n) => n + 1)}
+            aria-label="Open Smart Search (Ctrl+K)"
+            title="स्मार्ट शोध (Ctrl+K)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-sm font-extrabold text-blue-900 bg-blue-50 hover:bg-blue-100 border-2 border-blue-300 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Search className="w-4 h-4" />
+            <span className="hidden 2xl:inline">शोध</span>
+          </button>
+          <button
+            type="button"
             onClick={() => void runCloudSync(true, true)}
             disabled={isSyncing}
             aria-label="Sync latest data and PDFs"
@@ -1119,6 +1142,44 @@ export default function App() {
               </button>
             </div>
           )}
+
+          {/* Global Smart Search Box: Search Points, Registers/MOV, Records, Files, Notes & Act Directly */}
+          <SmartSearchBox
+            records={records}
+            filesByPoint={filesByPoint}
+            pointNotes={pointNotes}
+            locks={locks}
+            uploadProgress={uploadProgress}
+            focusTrigger={smartSearchFocusTrigger}
+            onJumpToPoint={(pt) => {
+              setSelectedArea(pt.areaCode);
+              setSelectedRecordNo(pt.recordNo);
+              setSelectedSubPointId(pt.id);
+              setSearchQuery('');
+              setStatusFilter('all');
+              setActiveTab('checklist');
+            }}
+            onJumpToRecord={(rec, targetTab) => {
+              setSelectedArea(rec.areaCode);
+              setSelectedRecordNo(rec.recordNo);
+              setSelectedSubPointId(
+                targetTab === 'checklist' ? 'ALL' : rec.points[0]?.id || 'ALL'
+              );
+              setSearchQuery('');
+              setStatusFilter('all');
+              setActiveTab(targetTab);
+            }}
+            onUploadFilesForPoint={handleUploadFilesForPoint}
+            onUpdatePointNote={handleUpdatePointNote}
+            onSavePointNote={handleSavePointNoteExplicit}
+            onUpdateRecordMeta={handleUpdateRecordMeta}
+            onToggleLock={handleToggleLock}
+            onPreviewFile={(file, point) => setPreviewTarget({ file, point })}
+            onDownloadFile={downloadEvidenceFile}
+            onRequestSafeDelete={handleRequestSafeDelete}
+            onOpenCombinedForPoint={openCombinedForPoint}
+            onOpenCombinedForRecord={(rec) => openCombinedForRecord(rec)}
+          />
 
           {/* TAB 0: OVERVIEW DASHBOARD (RADAR CHART BY AREA A-H) */}
           {activeTab === 'overview' && (

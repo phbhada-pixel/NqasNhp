@@ -633,3 +633,105 @@ test('buildAreaRadarData and rankAreasNeedingAttention compute Area A-H completi
   assert.equal(ranked[0].areaCode, 'E');
   assert.equal(ranked[ranked.length - 1].areaCode, 'F');
 });
+
+test('smartSearchNqas searches RR codes, ME records, registers/MOV, uploaded files, notes, and respects scopes', async () => {
+  const { smartSearchNqas, getSmartSearchReasonLabel } = await import('./nqasLogic');
+
+  const pt1 = ALL_NQAS_POINTS.find((p) => p.rrNo === 'RR-001');
+  const ptTb = ALL_NQAS_POINTS.find((p) => p.rrNo === 'RR-007');
+  assert.ok(pt1 && ptTb);
+
+  const sampleFilesByPoint: Record<string, EvidenceFile[]> = {
+    [pt1.id]: [
+      {
+        id: 'file_mf2_scan',
+        pointId: pt1.id,
+        name: 'Bhada_Malaria_MF2_April2026.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 24500,
+        dataUrl: 'data:application/pdf;base64,JVBERi0=',
+        uploadedAt: '2026-04-12T08:00:00Z',
+        storageLocation: 'cloud-drive',
+      },
+    ],
+  };
+
+  const sampleNotes: Record<string, string> = {
+    [ptTb.id]: 'क्षयरोग निदान व निक्क्षय पोर्टल नोंद २०२६ अद्ययावत',
+  };
+
+  // 1. Exact RR code search (even without hyphen "rr001") ranks RR-001 first
+  const byRr = smartSearchNqas({
+    query: 'rr001',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(byRr.length > 0);
+  assert.equal(byRr[0].type, 'point');
+  assert.equal(byRr[0].point?.rrNo, 'RR-001');
+  assert.ok(byRr[0].matchReasons.includes('rrNo'));
+
+  // 2. Exact ME Record search ("ME A4.1" or "A4.1") ranks record & its points at top
+  const byRecord = smartSearchNqas({
+    query: 'A4.1',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(byRecord.length > 0);
+  assert.equal(byRecord[0].type, 'record');
+  assert.equal(byRecord[0].record.recordNo, 'ME A4.1');
+
+  // 3. Register / Means of Verification search ("MF-2" and multi-token "malaria register")
+  const byRegister = smartSearchNqas({
+    query: 'MF-2',
+    scope: 'registers',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(byRegister.length > 0);
+  assert.ok(byRegister.some((r) => r.point?.rrNo === 'RR-001'));
+  assert.ok(byRegister[0].matchReasons.includes('registerMov'));
+
+  // 4. Uploaded file name search surfaces dedicated file result & parent point
+  const byFile = smartSearchNqas({
+    query: 'Bhada_Malaria_MF2',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(byFile.some((r) => r.type === 'file' && r.file?.id === 'file_mf2_scan'));
+
+  const filesOnly = smartSearchNqas({
+    query: '',
+    scope: 'files',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.equal(filesOnly.length, 1);
+  assert.equal(filesOnly[0].file?.name, 'Bhada_Malaria_MF2_April2026.pdf');
+
+  // 5. Saved Marathi note search finds the exact point by note text
+  const byNote = smartSearchNqas({
+    query: 'निक्क्षय पोर्टल',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(byNote.length > 0);
+  assert.equal(byNote[0].point?.rrNo, 'RR-007');
+  assert.ok(byNote[0].matchReasons.includes('note'));
+
+  // 6. Pending scope excludes completed points (RR-001 has file, RR-007 has note)
+  const pendingMalaria = smartSearchNqas({
+    query: 'malaria',
+    scope: 'pending',
+    filesByPoint: sampleFilesByPoint,
+    pointNotes: sampleNotes,
+  });
+  assert.ok(pendingMalaria.length > 0);
+  assert.equal(pendingMalaria.some((r) => r.point?.rrNo === 'RR-001'), false);
+  assert.equal(pendingMalaria.every((r) => !r.isCompleted), true);
+
+  // 7. Reason labels are non-empty localized strings
+  assert.equal(getSmartSearchReasonLabel('registerMov'), 'रजिस्टर / पुरावा (MOV)');
+  assert.equal(getSmartSearchReasonLabel('file'), 'अपलोड फाईल');
+});
+

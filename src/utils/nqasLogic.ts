@@ -568,3 +568,494 @@ export function rankAreasNeedingAttention(stats: NqasProgressStats): NqasAreaRad
     return a.areaCode.localeCompare(b.areaCode);
   });
 }
+
+export type SmartSearchScope =
+  | 'all'
+  | 'points'
+  | 'registers'
+  | 'records'
+  | 'files'
+  | 'pending';
+
+export type SmartSearchResultType = 'point' | 'record' | 'file';
+
+export type SmartSearchMatchReason =
+  | 'rrNo'
+  | 'recordNo'
+  | 'registerMov'
+  | 'checkpoint'
+  | 'file'
+  | 'note'
+  | 'metadata'
+  | 'area';
+
+export interface SmartSearchResultItem {
+  id: string;
+  type: SmartSearchResultType;
+  score: number;
+  record: NqasMisalRecord;
+  point?: NqasReferencePoint;
+  file?: EvidenceFile;
+  isCompleted: boolean;
+  fileCount: number;
+  hasNote: boolean;
+  matchReasons: SmartSearchMatchReason[];
+  matchedSnippet: string;
+}
+
+export interface SmartSearchParams {
+  query: string;
+  scope?: SmartSearchScope;
+  records?: NqasMisalRecord[];
+  filesByPoint: Record<string, EvidenceFile[]>;
+  pointNotes?: Record<string, string>;
+  maxResults?: number;
+}
+
+export function getSmartSearchReasonLabel(reason: SmartSearchMatchReason): string {
+  switch (reason) {
+    case 'rrNo':
+      return 'RR क्रमांक';
+    case 'recordNo':
+      return 'ME रेकॉर्ड';
+    case 'registerMov':
+      return 'रजिस्टर / पुरावा (MOV)';
+    case 'checkpoint':
+      return 'तपासणीचा मुद्दा';
+    case 'file':
+      return 'अपलोड फाईल';
+    case 'note':
+      return 'नोंद (Note)';
+    case 'metadata':
+      return 'मिसल कव्हर माहिती';
+    case 'area':
+      return 'विभाग (Area)';
+  }
+}
+
+function normalizeCompactCode(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function fieldContainsToken(fieldLower: string, token: string, tokenCompact: string): boolean {
+  if (!fieldLower) return false;
+  if (fieldLower.includes(token)) return true;
+  if (tokenCompact.length >= 2) {
+    const fieldCompact = normalizeCompactCode(fieldLower);
+    if (fieldCompact.includes(tokenCompact)) return true;
+  }
+  return false;
+}
+
+export function smartSearchNqas(params: SmartSearchParams): SmartSearchResultItem[] {
+  const {
+    query,
+    scope = 'all',
+    records = NQAS_RECORDS_2026,
+    filesByPoint,
+    pointNotes = {},
+    maxResults = 32,
+  } = params;
+
+  const trimmed = query.trim();
+  const queryLower = trimmed.toLowerCase();
+  const queryCompact = normalizeCompactCode(trimmed);
+  const tokens = queryLower
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const results: SmartSearchResultItem[] = [];
+
+  const includePoints =
+    scope === 'all' || scope === 'points' || scope === 'registers' || scope === 'pending';
+  const includeRecords = scope === 'all' || scope === 'records' || scope === 'registers';
+  const includeFiles = scope === 'all' || scope === 'files';
+
+  // 1. Evaluate Misal Records (54 ME Registers / Covers)
+  if (includeRecords) {
+    for (let recIdx = 0; recIdx < records.length; recIdx++) {
+      const rec = records[recIdx];
+      const prog = getRecordProgress(rec, filesByPoint, pointNotes);
+      const recordFilesCount = rec.points.reduce(
+        (sum, p) => sum + (filesByPoint[p.id]?.length || 0),
+        0
+      );
+      const hasAnyNote = rec.points.some((p) => Boolean(pointNotes[p.id]?.trim()));
+
+      if (tokens.length === 0) {
+        if (scope === 'records') {
+          results.push({
+            id: `record:${rec.recordNo}`,
+            type: 'record',
+            score: 100 - recIdx * 0.1,
+            record: rec,
+            isCompleted: prog.completed === prog.total && prog.total > 0,
+            fileCount: recordFilesCount,
+            hasNote: hasAnyNote,
+            matchReasons: ['recordNo'],
+            matchedSnippet: `${rec.marathiMeasurableElement} · ${rec.fileNo || rec.department}`,
+          });
+        }
+        continue;
+      }
+
+      const recNoLower = rec.recordNo.toLowerCase();
+      const recNoCompact = normalizeCompactCode(rec.recordNo);
+      const metaCorpus = [
+        rec.measurableElement,
+        rec.marathiMeasurableElement,
+        rec.department,
+        rec.fileNo,
+        rec.subject,
+        rec.year,
+        rec.officeName,
+        rec.branchName,
+      ]
+        .join(' ')
+        .toLowerCase();
+      const areaCorpus = `area ${rec.areaCode} ${rec.subject}`.toLowerCase();
+      const fullCorpus = `${recNoLower} ${metaCorpus} ${areaCorpus}`;
+
+      const allTokensMatch = tokens.every((tok) => {
+        const tokCompact = normalizeCompactCode(tok);
+        return (
+          fieldContainsToken(fullCorpus, tok, tokCompact) ||
+          (tokCompact.length >= 2 && recNoCompact.includes(tokCompact))
+        );
+      });
+
+      if (!allTokensMatch) continue;
+
+      let score = 120;
+      const reasons = new Set<SmartSearchMatchReason>();
+      let snippet = rec.marathiMeasurableElement || rec.measurableElement;
+
+      if (
+        recNoLower === queryLower ||
+        (queryCompact.length >= 2 &&
+          (recNoCompact === queryCompact || recNoCompact === `me${queryCompact}`))
+      ) {
+        score += 1150;
+        reasons.add('recordNo');
+      } else if (
+        recNoLower.startsWith(queryLower) ||
+        (queryCompact.length >= 2 && recNoCompact.includes(queryCompact))
+      ) {
+        score += 620;
+        reasons.add('recordNo');
+      }
+
+      for (const tok of tokens) {
+        const tokCompact = normalizeCompactCode(tok);
+        if (fieldContainsToken(recNoLower, tok, tokCompact)) {
+          score += 220;
+          reasons.add('recordNo');
+        }
+        if (fieldContainsToken(metaCorpus, tok, tokCompact)) {
+          score += 210;
+          reasons.add('metadata');
+          if (rec.fileNo && rec.fileNo.toLowerCase().includes(tok)) {
+            snippet = `फाईल क्र. ${rec.fileNo} · ${rec.marathiMeasurableElement}`;
+          }
+        }
+        if (fieldContainsToken(areaCorpus, tok, tokCompact)) {
+          score += 90;
+          reasons.add('area');
+        }
+      }
+
+      if (scope === 'records') {
+        score += 100;
+      }
+
+      results.push({
+        id: `record:${rec.recordNo}`,
+        type: 'record',
+        score,
+        record: rec,
+        isCompleted: prog.completed === prog.total && prog.total > 0,
+        fileCount: recordFilesCount,
+        hasNote: hasAnyNote,
+        matchReasons: Array.from(reasons),
+        matchedSnippet: snippet,
+      });
+    }
+  }
+
+  // 2. Evaluate Reference Points (279 Sub-Points & Registers/MOV) & Uploaded Files
+  for (let recIdx = 0; recIdx < records.length; recIdx++) {
+    const rec = records[recIdx];
+    for (let ptIdx = 0; ptIdx < rec.points.length; ptIdx++) {
+      const pt = rec.points[ptIdx];
+      const ptFiles = filesByPoint[pt.id] || [];
+      const ptNote = pointNotes[pt.id] || '';
+      const completed = isPointCompleted(pt.id, filesByPoint, pointNotes);
+
+      // 2a. Uploaded Files as standalone direct results
+      if (includeFiles && ptFiles.length > 0) {
+        for (const file of ptFiles) {
+          const fileNameLower = file.name.toLowerCase();
+          const fileCorpus = [
+            fileNameLower,
+            pt.rrNo,
+            pt.recordNo,
+            pt.description,
+            pt.marathiCheckpoint,
+            pt.meansOfVerification,
+            pt.marathiMeansOfVerification,
+          ]
+            .join(' ')
+            .toLowerCase();
+
+          if (tokens.length === 0) {
+            if (scope === 'files') {
+              results.push({
+                id: `file:${file.id}`,
+                type: 'file',
+                score: 200,
+                record: rec,
+                point: pt,
+                file,
+                isCompleted: completed,
+                fileCount: ptFiles.length,
+                hasNote: Boolean(ptNote.trim()),
+                matchReasons: ['file'],
+                matchedSnippet: `${pt.recordNo} · ${pt.rrNo} · ${pt.marathiCheckpoint}`,
+              });
+            }
+            continue;
+          }
+
+          const allMatch = tokens.every((tok) =>
+            fieldContainsToken(fileCorpus, tok, normalizeCompactCode(tok))
+          );
+          if (!allMatch) continue;
+
+          // Only surface as a dedicated 'file' result in 'all' scope if the file name itself matched at least one token (or scope is explicitly 'files')
+          const fileNameMatched = tokens.some((tok) =>
+            fieldContainsToken(fileNameLower, tok, normalizeCompactCode(tok))
+          );
+          if (scope !== 'files' && !fileNameMatched) continue;
+
+          let fileScore = 240;
+          const fileReasons = new Set<SmartSearchMatchReason>(['file']);
+          if (fileNameLower === queryLower) fileScore += 1050;
+          else if (fileNameLower.includes(queryLower)) fileScore += 650;
+          else if (fileNameMatched) fileScore += 480;
+
+          if (scope === 'files') fileScore += 150;
+
+          results.push({
+            id: `file:${file.id}`,
+            type: 'file',
+            score: fileScore,
+            record: rec,
+            point: pt,
+            file,
+            isCompleted: completed,
+            fileCount: ptFiles.length,
+            hasNote: Boolean(ptNote.trim()),
+            matchReasons: Array.from(fileReasons),
+            matchedSnippet: `${pt.recordNo} · ${pt.rrNo} — ${pt.marathiCheckpoint}`,
+          });
+        }
+      }
+
+      // 2b. Reference Point / Register item
+      if (!includePoints) continue;
+      if (scope === 'pending' && completed) continue;
+
+      if (tokens.length === 0) {
+        if (scope === 'registers') {
+          const movText = `${pt.meansOfVerification} ${pt.marathiMeansOfVerification}`.toLowerCase();
+          if (
+            !movText.includes('register') &&
+            !movText.includes('रजिस्टर') &&
+            !movText.includes('नोंदवही') &&
+            !movText.includes('record') &&
+            !movText.includes('mf-')
+          ) {
+            continue;
+          }
+        }
+        results.push({
+          id: `point:${pt.id}`,
+          type: 'point',
+          score: (completed ? 50 : 80) - recIdx * 0.2 - ptIdx * 0.01,
+          record: rec,
+          point: pt,
+          isCompleted: completed,
+          fileCount: ptFiles.length,
+          hasNote: Boolean(ptNote.trim()),
+          matchReasons: [scope === 'registers' ? 'registerMov' : 'checkpoint'],
+          matchedSnippet: pt.marathiMeansOfVerification || pt.meansOfVerification,
+        });
+        continue;
+      }
+
+      const rrLower = pt.rrNo.toLowerCase();
+      const rrCompact = normalizeCompactCode(pt.rrNo);
+      const recNoLower = pt.recordNo.toLowerCase();
+      const recNoCompact = normalizeCompactCode(pt.recordNo);
+      const movLower = `${pt.meansOfVerification} ${pt.marathiMeansOfVerification}`.toLowerCase();
+      const checkpointLower = `${pt.description} ${pt.marathiCheckpoint} ${pt.assessmentMethod} ${pt.marathiAssessmentMethod}`.toLowerCase();
+      const filesLower = ptFiles.map((f) => f.name).join(' ').toLowerCase();
+      const noteLower = ptNote.toLowerCase();
+      const metaLower = `${rec.measurableElement} ${rec.marathiMeasurableElement} ${rec.fileNo} ${rec.department} sr.${pt.srNo} page ${pt.pageNo}`.toLowerCase();
+      const areaLower = `area ${pt.areaCode} ${pt.areaOfConcern}`.toLowerCase();
+
+      const fullCorpus = `${rrLower} ${recNoLower} ${movLower} ${checkpointLower} ${filesLower} ${noteLower} ${metaLower} ${areaLower}`;
+
+      const allTokensMatch = tokens.every((tok) => {
+        const tokCompact = normalizeCompactCode(tok);
+        return (
+          fieldContainsToken(fullCorpus, tok, tokCompact) ||
+          (tokCompact.length >= 2 &&
+            (rrCompact.includes(tokCompact) || recNoCompact.includes(tokCompact)))
+        );
+      });
+
+      if (!allTokensMatch) continue;
+
+      let score = 100;
+      const reasons = new Set<SmartSearchMatchReason>();
+      let matchedMov = false;
+      let matchedFile = false;
+      let matchedNote = false;
+
+      // Exact/prefix code boosts
+      if (rrLower === queryLower || (queryCompact.length >= 2 && rrCompact === queryCompact)) {
+        score += 1250;
+        reasons.add('rrNo');
+      } else if (
+        rrLower.startsWith(queryLower) ||
+        (queryCompact.length >= 2 && rrCompact.includes(queryCompact))
+      ) {
+        score += 720;
+        reasons.add('rrNo');
+      }
+
+      if (
+        recNoLower === queryLower ||
+        (queryCompact.length >= 2 &&
+          (recNoCompact === queryCompact || recNoCompact === `me${queryCompact}`))
+      ) {
+        score += 900;
+        reasons.add('recordNo');
+      } else if (
+        recNoLower.startsWith(queryLower) ||
+        (queryCompact.length >= 2 && recNoCompact.includes(queryCompact))
+      ) {
+        score += 480;
+        reasons.add('recordNo');
+      }
+
+      // Full-phrase boosts
+      if (queryLower.length >= 2 && movLower.includes(queryLower)) {
+        score += 460;
+        reasons.add('registerMov');
+        matchedMov = true;
+      }
+      if (queryLower.length >= 2 && checkpointLower.includes(queryLower)) {
+        score += 360;
+        reasons.add('checkpoint');
+      }
+      if (queryLower.length >= 2 && filesLower.includes(queryLower)) {
+        score += 500;
+        reasons.add('file');
+        matchedFile = true;
+      }
+      if (queryLower.length >= 2 && noteLower.includes(queryLower)) {
+        score += 380;
+        reasons.add('note');
+        matchedNote = true;
+      }
+
+      // Per-token scoring
+      for (const tok of tokens) {
+        const tokCompact = normalizeCompactCode(tok);
+        if (fieldContainsToken(rrLower, tok, tokCompact)) {
+          score += 240;
+          reasons.add('rrNo');
+        }
+        if (fieldContainsToken(recNoLower, tok, tokCompact)) {
+          score += 180;
+          reasons.add('recordNo');
+        }
+        if (fieldContainsToken(movLower, tok, tokCompact)) {
+          score += 210;
+          reasons.add('registerMov');
+          matchedMov = true;
+        }
+        if (fieldContainsToken(checkpointLower, tok, tokCompact)) {
+          score += 170;
+          reasons.add('checkpoint');
+        }
+        if (filesLower && fieldContainsToken(filesLower, tok, tokCompact)) {
+          score += 230;
+          reasons.add('file');
+          matchedFile = true;
+        }
+        if (noteLower && fieldContainsToken(noteLower, tok, tokCompact)) {
+          score += 190;
+          reasons.add('note');
+          matchedNote = true;
+        }
+        if (fieldContainsToken(metaLower, tok, tokCompact)) {
+          score += 110;
+          reasons.add('metadata');
+        }
+        if (fieldContainsToken(areaLower, tok, tokCompact)) {
+          score += 70;
+          reasons.add('area');
+        }
+      }
+
+      if (scope === 'registers' && !matchedMov) {
+        continue;
+      }
+
+      let snippet = pt.marathiMeansOfVerification || pt.meansOfVerification;
+      if (matchedNote && ptNote.trim()) {
+        snippet = `नोंद: ${ptNote.trim()}`;
+      } else if (matchedFile && ptFiles.length > 0) {
+        snippet = `फाईल: ${ptFiles.map((f) => f.name).join(', ')}`;
+      } else if (matchedMov) {
+        snippet = `पुरावा / रजिस्टर: ${pt.marathiMeansOfVerification || pt.meansOfVerification}`;
+      }
+
+      results.push({
+        id: `point:${pt.id}`,
+        type: 'point',
+        score,
+        record: rec,
+        point: pt,
+        isCompleted: completed,
+        fileCount: ptFiles.length,
+        hasNote: Boolean(ptNote.trim()),
+        matchReasons: Array.from(reasons),
+        matchedSnippet: snippet,
+      });
+    }
+  }
+
+  const typeOrder: Record<SmartSearchResultType, number> = {
+    point: 0,
+    record: 1,
+    file: 2,
+  };
+
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (typeOrder[a.type] !== typeOrder[b.type]) {
+      return typeOrder[a.type] - typeOrder[b.type];
+    }
+    const recCmp = a.record.recordNo.localeCompare(b.record.recordNo);
+    if (recCmp !== 0) return recCmp;
+    return (a.point?.srNo || 0) - (b.point?.srNo || 0);
+  });
+
+  return results.slice(0, maxResults);
+}
+
