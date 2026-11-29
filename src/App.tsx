@@ -208,6 +208,7 @@ export default function App() {
     }
   };
 
+  // Load initial cloud state once on mount; never auto-refresh on focus/tab switch until manually synced
   useEffect(() => {
     let mounted = true;
     purgeAllLocalBrowserStorage();
@@ -225,33 +226,22 @@ export default function App() {
         if (mounted) setIsLoadingDb(false);
       });
 
-    let lastFocusSyncAt = Date.now();
-    const handleFocusSync = () => {
-      if (document.visibilityState === 'hidden') return;
-      const now = Date.now();
-      if (now - lastFocusSyncAt < 8000) return;
-      lastFocusSyncAt = now;
-      void syncStateDirectlyFromDrive(true)
-        .then((synced) => {
-          if (mounted) {
-            setFilesByPoint(synced.filesByPoint);
-            setRecords(synced.records);
-            setPointNotes(synced.pointNotes);
-            setLocks(synced.locks);
-          }
-        })
-        .catch(() => {});
-    };
-
-    window.addEventListener('focus', handleFocusSync);
-    document.addEventListener('visibilitychange', handleFocusSync);
-
     return () => {
       mounted = false;
-      window.removeEventListener('focus', handleFocusSync);
-      document.removeEventListener('visibilitychange', handleFocusSync);
     };
   }, []);
+
+  // Warn only if a save or file upload is actively in progress; never trigger automatic reload
+  useEffect(() => {
+    const isBusy = driveSyncStatus === 'saving' || uploadProgress !== null;
+    if (!isBusy) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [driveSyncStatus, uploadProgress]);
 
   const stats = useMemo(
     () => computeNqasStats(records, filesByPoint, pointNotes),
@@ -822,7 +812,8 @@ export default function App() {
             type="button"
             onClick={() => void runCloudSync(true, true)}
             disabled={isSyncing}
-            aria-label="Sync latest data and PDFs"
+            aria-label="Manual sync latest data and PDFs"
+            title="मॅन्युअल सिंक / रिफ्रेश (Manual Sync — Auto-refresh disabled)"
             className="inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-2 text-sm font-extrabold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-2 border-emerald-400 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
