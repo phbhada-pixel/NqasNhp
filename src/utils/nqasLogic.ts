@@ -521,3 +521,50 @@ export function nextDriveSyncStatus(
   return lastWriteSucceeded ? 'saved' : 'error';
 }
 
+export type AttentionLevel = 'critical' | 'moderate' | 'strong';
+
+export interface NqasAreaRadarDatum {
+  areaCode: string;
+  subject: string;
+  title: string;
+  marathiTitle: string;
+  completionPercentage: number;
+  targetPercentage: number;
+  completed: number;
+  pending: number;
+  total: number;
+  attentionLevel: AttentionLevel;
+}
+
+export function classifyAreaAttention(percentage: number): AttentionLevel {
+  if (percentage < 40) return 'critical';
+  if (percentage < 80) return 'moderate';
+  return 'strong';
+}
+
+export function buildAreaRadarData(stats: NqasProgressStats): NqasAreaRadarDatum[] {
+  return stats.byArea.map((area) => ({
+    areaCode: area.areaCode,
+    subject: `Area ${area.areaCode}`,
+    title: area.title,
+    marathiTitle: area.marathiTitle,
+    completionPercentage: area.percentage,
+    targetPercentage: 100,
+    completed: area.completed,
+    pending: area.pending,
+    total: area.total,
+    attentionLevel: classifyAreaAttention(area.percentage),
+  }));
+}
+
+export function rankAreasNeedingAttention(stats: NqasProgressStats): NqasAreaRadarDatum[] {
+  return [...buildAreaRadarData(stats)].sort((a, b) => {
+    if (a.completionPercentage !== b.completionPercentage) {
+      return a.completionPercentage - b.completionPercentage;
+    }
+    if (b.pending !== a.pending) {
+      return b.pending - a.pending;
+    }
+    return a.areaCode.localeCompare(b.areaCode);
+  });
+}

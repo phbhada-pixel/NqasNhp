@@ -572,3 +572,64 @@ test('extractLocksFromManifestPayload, embedLocksIntoRecordsMeta, and decodeBase
   assert.deepEqual(recovered.locks.lockedPoints, { 'ME_D8.1_2': true });
 });
 
+test('buildAreaRadarData and rankAreasNeedingAttention compute Area A-H completion percentages and prioritize lagging areas', async () => {
+  const { buildAreaRadarData, rankAreasNeedingAttention } = await import('./nqasLogic');
+
+  const filesByPoint: Record<string, EvidenceFile[]> = {};
+  // Complete all 4 points in Area F -> 100%
+  const areaFPoints = NQAS_RECORDS_2026.filter((r) => r.areaCode === 'F').flatMap((r) => r.points);
+  for (const pt of areaFPoints) {
+    filesByPoint[pt.id] = [
+      {
+        id: `f_${pt.id}`,
+        pointId: pt.id,
+        name: `${pt.rrNo}.pdf`,
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        dataUrl: 'data:application/pdf;base64,JVBERi0=',
+        uploadedAt: new Date().toISOString(),
+        storageLocation: 'cloud-drive',
+      },
+    ];
+  }
+
+  // Complete 4 of 7 points in Area B -> 57%
+  const areaBPoints = NQAS_RECORDS_2026.filter((r) => r.areaCode === 'B').flatMap((r) => r.points);
+  for (const pt of areaBPoints.slice(0, 4)) {
+    filesByPoint[pt.id] = [
+      {
+        id: `f_${pt.id}`,
+        pointId: pt.id,
+        name: `${pt.rrNo}.pdf`,
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        dataUrl: 'data:application/pdf;base64,JVBERi0=',
+        uploadedAt: new Date().toISOString(),
+        storageLocation: 'cloud-drive',
+      },
+    ];
+  }
+
+  const stats = computeNqasStats(NQAS_RECORDS_2026, filesByPoint);
+  const radarData = buildAreaRadarData(stats);
+  assert.equal(radarData.length, 8);
+  assert.deepEqual(
+    radarData.map((d) => d.subject),
+    ['Area A', 'Area B', 'Area C', 'Area D', 'Area E', 'Area F', 'Area G', 'Area H']
+  );
+
+  const areaF = radarData.find((d) => d.areaCode === 'F');
+  const areaB = radarData.find((d) => d.areaCode === 'B');
+  const areaE = radarData.find((d) => d.areaCode === 'E');
+  assert.equal(areaF?.completionPercentage, 100);
+  assert.equal(areaF?.attentionLevel, 'strong');
+  assert.equal(areaB?.completionPercentage, 57);
+  assert.equal(areaB?.attentionLevel, 'moderate');
+  assert.equal(areaE?.completionPercentage, 0);
+  assert.equal(areaE?.attentionLevel, 'critical');
+
+  // Ranking should put 0% areas ordered by highest pending first (Area E has 110 pending), and Area F (100%) last
+  const ranked = rankAreasNeedingAttention(stats);
+  assert.equal(ranked[0].areaCode, 'E');
+  assert.equal(ranked[ranked.length - 1].areaCode, 'F');
+});

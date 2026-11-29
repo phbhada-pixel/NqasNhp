@@ -26,6 +26,7 @@ import {
   Unlock,
   Loader2,
   Cloud,
+  Compass,
 } from 'lucide-react';
 import {
   EvidenceFile,
@@ -71,9 +72,10 @@ import { MisalCoverSheet2026 } from './components/MisalCoverSheet2026';
 import { CombinedPdfModal } from './components/CombinedPdfModal';
 import { FilePreviewModal } from './components/FilePreviewModal';
 import { NqasAnalyticsSection } from './components/NqasAnalyticsSection';
+import { OverviewDashboard } from './components/OverviewDashboard';
 import { SafeDeleteModal } from './components/SafeDeleteModal';
 
-type ActiveTab = 'checklist' | 'pending' | 'misal-cover' | 'original-pdf';
+type ActiveTab = 'overview' | 'checklist' | 'pending' | 'misal-cover' | 'original-pdf';
 type DeviceViewMode = 'auto' | 'pc-table' | 'mobile-cards';
 
 const NAV_STORAGE_KEY = 'nqas_2026_active_cascade_nav_v1';
@@ -689,8 +691,19 @@ export default function App() {
 
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-sm xl:text-base font-extrabold text-slate-700 shrink-0"
+          className="hidden lg:flex items-center gap-2.5 xl:gap-4 text-xs xl:text-base font-extrabold text-slate-700 shrink-0"
         >
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'overview'
+                ? 'text-blue-800 font-extrabold underline decoration-3 underline-offset-8'
+                : 'hover:text-slate-950'
+            }`}
+          >
+            Overview Dashboard
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1105,6 +1118,22 @@ export default function App() {
                 बंद करा (Dismiss)
               </button>
             </div>
+          )}
+
+          {/* TAB 0: OVERVIEW DASHBOARD (RADAR CHART BY AREA A-H) */}
+          {activeTab === 'overview' && (
+            <OverviewDashboard
+              stats={stats}
+              onJumpToArea={(areaCode, status = 'all') => {
+                handleSelectAreaCascade(areaCode);
+                setStatusFilter(status);
+                setActiveTab(status === 'pending' ? 'pending' : 'checklist');
+              }}
+              onOpenMisalCoverForArea={(areaCode) => {
+                handleSelectAreaCascade(areaCode);
+                setActiveTab('misal-cover');
+              }}
+            />
           )}
 
           {/* TAB 1 & TAB 2: CHECKLIST & PENDING POINTS TRACKER */}
@@ -2493,8 +2522,19 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="no-print fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t-2 border-slate-300 grid grid-cols-4 text-xs font-extrabold text-slate-700"
+        className="no-print fixed bottom-0 inset-x-0 z-40 lg:hidden bg-white border-t-2 border-slate-300 grid grid-cols-5 text-[11px] font-extrabold text-slate-700"
       >
+        <button
+          type="button"
+          onClick={() => setActiveTab('overview')}
+          className={`flex flex-col items-center justify-center py-2.5 gap-0.5 cursor-pointer ${
+            activeTab === 'overview' ? 'text-blue-800 font-extrabold' : ''
+          }`}
+        >
+          <Compass className="w-5 h-5" />
+          <span>Overview</span>
+        </button>
+
         <button
           type="button"
           onClick={() => {
@@ -2529,7 +2569,7 @@ export default function App() {
           className="flex flex-col items-center justify-center py-2.5 gap-0.5 text-slate-800 cursor-pointer"
         >
           <Filter className="w-5 h-5" />
-          <span>रेकॉर्ड्स (54)</span>
+          <span>रेकॉर्ड्स</span>
         </button>
 
         <button
